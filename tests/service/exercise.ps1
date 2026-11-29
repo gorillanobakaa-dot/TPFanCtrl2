@@ -22,15 +22,15 @@ $startedService = $false
 "tick,address,requested,observed,sim_cpu_c" | Set-Content "$runtime/register-writes.csv" -Encoding ascii
 Get-FileHash $app,$Simulator | Format-List | Out-File "$out/hashes.txt"
 
-function Scenario([int]$Cpu, [int]$Stall=0, [int]$RejectFixed=0, [int]$RejectBios=0) {
+function Scenario([int]$Cpu, [int]$Stall=0, [int]$RejectFixed=0, [int]$RejectBios=0, [int]$OtherSensor=0) {
     $path = Join-Path $runtime 'scenario.txt'
-    [IO.File]::WriteAllText("$path.next","$Cpu $Stall $RejectFixed $RejectBios")
+    [IO.File]::WriteAllText("$path.next","$Cpu $Stall $RejectFixed $RejectBios $OtherSensor")
     [IO.File]::Move("$path.next",$path,$true)
 }
-function Start-Mode([int]$Mode, [int]$Cpu, [int]$RequirePackage=0) {
+function Start-Mode([int]$Mode, [int]$Cpu, [int]$RequirePackage=0, [string]$ManFanSpeed='3') {
     Scenario $Cpu
     @("RequireIntelPackage=$RequirePackage","PortBackend=tvicport","SingleFan=1","Active=$Mode","Cycle=1","Log2File=1","Log2csv=1",
-      "StartMinimized=1","NoWaitMessage=1","ManFanSpeed=3","ManModeExit=78","GorillaTarget=50",
+      "StartMinimized=1","NoWaitMessage=1","ManFanSpeed=$ManFanSpeed","ManModeExit=78","GorillaTarget=50",
       "GorillaFloor=2","CompileTarget=70","Level=0 4 0 0","Level=70 7 0 0",
       "FanLevelRpm=0 1765 2183 2588 2788 2986 3182 3488 4518") |
         Set-Content "$runtime/TPFanControl.ini" -Encoding ascii
@@ -84,12 +84,21 @@ try {
     Expect 'Smart rises' {param($s) $s.fan -eq '0x07' -and $s.rpm -eq '3488'}
     Scenario 69
     Expect 'Smart drops below 70' {param($s) $s.fan -eq '0x04' -and $s.rpm -eq '2788'}
+    Scenario 70
+    Expect 'Smart rises at exactly 70' {param($s) $s.cpu -eq '70' -and $s.fan -eq '0x07'}
+    Scenario 69
+    Expect 'Smart returns at 69' {param($s) $s.cpu -eq '69' -and $s.fan -eq '0x04'}
     Stop-Engine
 
     Start-Mode 3 40
     Expect 'Manual startup' {param($s) $s.mode -eq '3' -and $s.fan -eq '0x03' -and $s.rpm -eq '2588'}
     Scenario 82
     Expect 'Manual exits when hot' {param($s) $s.mode -eq '2' -and $s.fan -eq '0x07'}
+    Stop-Engine
+
+    Start-Mode 3 40 0 'abc'
+    Expect 'invalid Manual text keeps firmware control' {param($s) $s.cpu -eq '40' -and
+        $s.sample_ok -eq '1' -and $s.fan -eq '0x80'}
     Stop-Engine
 
     Start-Mode 4 40
@@ -106,6 +115,19 @@ try {
     Expect 'readback mismatch and refused BIOS' {param($s) $s.fault -eq '1' -and $s.bios_verified -eq '0'}
     Scenario 40
     Expect 'BIOS retry succeeds' {param($s) $s.fault -eq '1' -and $s.bios_verified -eq '1' -and $s.fan -eq '0x80'}
+    Stop-Engine
+
+    [IO.File]::WriteAllText($guard,'CI simulated workload')
+    Start-Mode 5 48
+    Expect 'guard present at Compile startup' {param($s) $s.mode -eq '5' -and $s.fan -eq '0x40' -and $s.why -eq 'guard'} 60
+    Remove-Item -LiteralPath $guard
+    Expect 'Compile leaves full after the guard goes' {param($s) $s.mode -eq '5' -and $s.fault -eq '0' -and
+        $s.fan -in '0x04','0x05','0x07'} 90
+    Scenario 48 0 0 0 85
+    Expect 'hot non-CPU sensor takes Compile to full' {param($s) $s.cpu -eq '48' -and $s.fan -eq '0x40'}
+    Scenario 48
+    Expect 'Compile falls back once the sensor cools' {param($s) $s.fault -eq '0' -and
+        $s.fan -in '0x04','0x05','0x07'} 90
     Stop-Engine
 
     Start-Mode 5 48
