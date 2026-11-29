@@ -737,8 +737,8 @@ bool FANCONTROL::GuardHold(void) {
 //-------------------------------------------------------------------------
 //  gorilla.5, the "Gorilla Fan speed" line (owner, 2026-10-27: "it shows the speed fan in real time so the user
 //  can make an informed decision"): rpm, the share of full speed measured for this laptop (FanLevelRpm), and the
-//  level the fan control set. The engine reads the rpm alone every second (ReadFanSpeedOnly); a client takes it
-//  from the shared state (PullFanSpeed).
+//  level the fan control set. The engine samples the rpm with each control cycle; a client takes it from the
+//  shared state (PullFanSpeed).
 //-------------------------------------------------------------------------
 // Per-machine observation only. This file never participates in fan control.
 static int ObservedFanPeak(int verifiedFullRpm = 0) {

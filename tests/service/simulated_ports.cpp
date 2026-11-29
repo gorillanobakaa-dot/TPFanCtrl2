@@ -5,15 +5,15 @@
 
 static unsigned char command, address, level = 0x80;
 static bool needAddress, ready;
-static int cpu = 40, stalled = 0, rejectFixed = 0, rejectBios = 0;
+static int cpu = 40, stalled = 0, rejectFixed = 0, rejectBios = 0, otherSensor = 0;
 static unsigned readyPolls;
 
 static void loadSample() {
     FILE* f = nullptr;
     if (fopen_s(&f, "scenario.txt", "r") == 0) {
-        int t, stall, fixed, bios;
-        if (fscanf_s(f, "%d%d%d%d", &t, &stall, &fixed, &bios) == 4) {
-            cpu = t; stalled = stall; rejectFixed = fixed; rejectBios = bios;
+        int t, stall, fixed, bios, other = 0;
+        if (fscanf_s(f, "%d%d%d%d%d", &t, &stall, &fixed, &bios, &other) >= 4) {
+            cpu = t; stalled = stall; rejectFixed = fixed; rejectBios = bios; otherSensor = other;
         }
         fclose(f);
     }
@@ -42,6 +42,7 @@ extern "C" unsigned char __stdcall ReadPort(unsigned short port) {
     switch (address) {
     case 0x2f: loadSample(); return level;
     case 0x78: return static_cast<unsigned char>(cpu);
+    case 0x79: return static_cast<unsigned char>(otherSensor);
     case 0x84: return static_cast<unsigned char>(rpm);
     case 0x85: return static_cast<unsigned char>(rpm >> 8);
     default: return 0;
