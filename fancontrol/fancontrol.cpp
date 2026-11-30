@@ -1607,7 +1607,7 @@ ULONG FANCONTROL::OnPowerBroadcast(WPARAM mp1, LPARAM mp2) {
 		savedMode = CurrentModeFromDialog();
 		ModeToDialog(1);
 		if (!g_clientMode && ActiveMode && !SetFan("Suspend firmware handback", 0x80))
-			RecoverCooling("Suspend handback failed");
+			RecoverCooling("Suspend handback failed", true);
 	}
 	else if (mp1 == PBT_APMRESUMEAUTOMATIC) {
 		if (!isPowerSuspendState) return TRUE;
@@ -1634,7 +1634,7 @@ ULONG FANCONTROL::OnPowerBroadcast(WPARAM mp1, LPARAM mp2) {
 				if (this->PowerSuspendMode == 1) {
 					this->ModeToDialog(1);
 					if (!g_clientMode && ActiveMode && !SetFan("Closed lid firmware handback", 0x80))
-						RecoverCooling("Closed lid handback failed");
+						RecoverCooling("Closed lid handback failed", true);
 				}
 				else if (this->PowerSuspendMode == 2 || this->PowerSuspendMode >= 5) {
 					this->Trace("Continuing current mode");
@@ -1650,7 +1650,7 @@ ULONG FANCONTROL::OnPowerBroadcast(WPARAM mp1, LPARAM mp2) {
 				else if (this->PowerSuspendMode == 3) {
 					this->ModeToDialog(1);
 					if (!g_clientMode && ActiveMode && !SetFan("Closed lid firmware handback", 0x80))
-						RecoverCooling("Closed lid handback failed");
+						RecoverCooling("Closed lid handback failed", true);
 				}
 				else if (this->PowerSuspendMode == 4) {
 					// Defer to PBT_APMSUSPEND/PBT_APMRESUMEAUTOMATIC handling

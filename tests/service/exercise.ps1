@@ -154,7 +154,7 @@ try {
     Scenario 51 0 1 1
     Expect 'readback mismatch and refused BIOS' {param($s) $s.fault -eq '1' -and $s.bios_verified -eq '0' -and $s.owner -eq 'unknown'}
     Scenario 40
-    Expect 'BIOS retry succeeds' {param($s) $s.fault -eq '1' -and $s.bios_verified -eq '1' -and $s.fan -eq '0x80' -and $s.owner -eq 'firmware'}
+    Expect 'BIOS retry succeeds' {param($s) $s.fault -eq '1' -and $s.bios_verified -eq '1' -and $s.fan -eq '0x80' -and $s.owner -eq 'firmware'} 90
     Stop-Engine
 
     [IO.File]::WriteAllText($guard,'CI simulated workload')

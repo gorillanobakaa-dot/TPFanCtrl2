@@ -290,6 +290,8 @@ protected:
 	int liveTarget(int configured) const;
 	const char* faultReason = "none";
 	bool biosConfirmed = false;
+	unsigned handbackTries = 0;
+	ULONGLONG handbackAt = 0;
 	FanApply lastApply = FanApply::Unchanged;
 	bool startupChecked = false;
 	unsigned long long stallWriteFailingSince = 0;
@@ -298,7 +300,7 @@ protected:
 	ULONGLONG noRotationSince = 0;
 	ULONGLONG lastCompileSample = 0;
 	ULONGLONG lastLoadSample = 0;
-	void RecoverCooling(const char* reason);
+	void RecoverCooling(const char* reason, bool urgent = false);
 	void HandleStalledSample();
 	static int ParseManualLevel(const char* text);
 

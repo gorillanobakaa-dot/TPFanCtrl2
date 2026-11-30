@@ -977,7 +977,7 @@ void FANCONTROL::HandleStalledSample() {
 		RecoverCooling("EC reads and writes failing");
 }
 
-void FANCONTROL::RecoverCooling(const char* reason) {
+void FANCONTROL::RecoverCooling(const char* reason, bool urgent) {
 	if (!coolingFault) {
 		if (strcmp(faultReason, "none") == 0) faultReason = reason;
 		Trace(faultReason);
@@ -985,7 +985,14 @@ void FANCONTROL::RecoverCooling(const char* reason) {
 	coolingFault = true;
 	ModeToDialog(1);
 	CurrentMode = 1;
-	biosConfirmed = SetFan("Safety handback", 0x80);
+	// Suspend and lid handbacks are urgent: they always write.
+	const ULONGLONG now = GetTickCount64();
+	const bool attempt = urgent || biosConfirmed || HandbackDue(handbackTries, handbackAt, now);
+	if (attempt) {
+		biosConfirmed = SetFan("Safety handback", 0x80);
+		handbackTries = biosConfirmed ? 0 : handbackTries + 1;
+		handbackAt = now;
+	}
 	FCSHARED* shared = SharedState();
 	if (shared) {
 		shared->mode = 1;
@@ -996,8 +1003,10 @@ void FANCONTROL::RecoverCooling(const char* reason) {
 		shared->ackSeq = shared->cmdSeq;
 		::InterlockedIncrement(&shared->stateSeq);
 	}
-	Trace(biosConfirmed ? "Safety fault: BIOS handback verified; restart required"
-		: "Safety fault: BIOS handback unconfirmed; retry on next sample");
+	if (attempt)
+		Trace(biosConfirmed ? "Safety fault: BIOS handback verified; restart required"
+			: handbackTries < kHandbackFastTries ? "Safety fault: BIOS handback unconfirmed; retry on next sample"
+			: "Safety fault: BIOS handback unconfirmed; retry once a minute");
 }
 
 // Record active control before a fixed-level write. CREATE_NEW distinguishes a
@@ -1085,6 +1094,7 @@ bool FANCONTROL::SetFan(const char* source, int fanctrl, bool final) {
 		if (ok)
 			this->State.FanCtrl = static_cast<char>(fanctrl);
 		biosConfirmed = ok && fanctrl == 0x80;
+		if (ok) handbackTries = 0;
 
 		this->FreeECAccess();
 		if (biosConfirmed && !ChangeControlMarker(false)) {

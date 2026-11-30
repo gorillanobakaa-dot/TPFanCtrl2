@@ -55,6 +55,14 @@ inline const char* FanOwner(bool fault, bool biosConfirmed) {
 	return biosConfirmed ? "firmware" : fault ? "unknown" : "engine";
 }
 
+// An unconfirmed handback: six writes at sample pace, then one a minute. It never
+// stops for good, because the fan would stay in an unknown state.
+const unsigned kHandbackFastTries = 6;
+const unsigned long long kHandbackSlowMs = 60000;
+inline bool HandbackDue(unsigned tries, unsigned long long lastAt, unsigned long long now) {
+	return tries < kHandbackFastTries || now - lastAt >= kHandbackSlowMs;
+}
+
 struct CompileDemand {
 	int level;
 	const char* reason;
