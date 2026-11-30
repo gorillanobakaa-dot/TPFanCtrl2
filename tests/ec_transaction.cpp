@@ -150,4 +150,25 @@ int main() {
         assert(!run(60000, 1000, 1) && attempts == 1);         // suspend or close stops retries
         assert(!run(0, 1000, 0) && attempts == 0);
     }
+    // Stall -> max -> recovery: reads fail, full speed is written until it
+    // lands, firmware handback only after 30 s of failed writes.
+    {
+        unsigned long long since = 0;
+        int fan = 7, writes = 0, refuse = 2;
+        auto write = [&](int level) {
+            if (++writes <= refuse) return false;
+            fan = level;
+            return true;
+        };
+        assert(!EcStallFailSafe(write, 1000, since) && fan == 7);
+        assert(!EcStallFailSafe(write, 6000, since) && fan == 7);
+        assert(!EcStallFailSafe(write, 11000, since) && fan == 64 && since == 0);
+        assert(!EcStallFailSafe(write, 90000, since) && fan == 64); // long read stall, writes land
+        assert(GorillaFanLevel(40, 50, 2, fan, false, false) == 2);  // good read: normal regulation
+
+        writes = 0; refuse = 99;
+        assert(!EcStallFailSafe(write, 100000, since));
+        assert(!EcStallFailSafe(write, 129999, since));
+        assert(EcStallFailSafe(write, 130000, since));
+    }
 }

@@ -292,12 +292,14 @@ protected:
 	bool biosConfirmed = false;
 	FanApply lastApply = FanApply::Unchanged;
 	bool startupChecked = false;
+	unsigned long long stallWriteFailingSince = 0;
 	bool discardWorkerSample = false;
 	int rawSafetyTemp = 0;
 	ULONGLONG noRotationSince = 0;
 	ULONGLONG lastCompileSample = 0;
 	ULONGLONG lastLoadSample = 0;
 	void RecoverCooling(const char* reason);
+	void HandleStalledSample();
 	static int ParseManualLevel(const char* text);
 
 	bool SmartControl();
