@@ -670,44 +670,10 @@ bool FANCONTROL::CompileControl(void) {
 	int want = __max(floorBoost, demand.level);
 	const char* why = demand.reason;
 
-	// Full speed, once engaged, is held for at least 30 s unless the CPU is far below the target. Without it a
-	// spiky load hunted: +5 C -> full, 62 C -> level 7, +8 C -> full ... every 5 s (owner's log, 2026-10-13 01:50).
-	unsigned long long now = ::GetTickCount64();
-	if (want == 64)
-		this->FullHoldUntil = now + 30000;
-	else if (now < this->FullHoldUntil && t > target - 20) {
-		want = 64; why = "hold30"; }
-
-	if (!hot && !rising && !guard) {
-		if (want != 64 && cur == 64 && t > target - 3) {
-			want = 64; why = "hold64"; }                // hold full speed until 3 C below target
-		if (want != 64 && want < 7 && (cur == 7 || cur == 64) && (t > target - 12 || busy)) {
-			want = 7; why = "hold7"; }                  // hold level 7 while hot-ish or still loaded
-	}
-	if (want != 64 && want < 4)
-		want = 4;
-
-	if (want == 64 && !FanReadyForFull(cur, fan1speed, FanLevelRpm[7])) {
-		want = 7; why = "stair"; }                      // spin up regulated first (as Smart)
-
-	// Up at once, down only 30 s after the last raise. A build's load comes in pulses (one job ends, the next
-	// starts); stepping down at once made the fan follow every pulse: 4, 5, 7, 4 ... 11 changes in a minute in the
-	// bursty test (2026-10-13). Rank: levels 0-7, full speed (64) above them.
-	// No exception for a cool CPU: with one (t < target - 30) a bursty load at 36-38 C went 4, 7, 4 every pulse,
-	// 9 changes in a minute (2026-10-23). Holding a faster level 30 s more costs noise, never heat.
-	auto rank = [](int v) { return v == 64 ? 8 : (v & 0x80 ? -1 : v); };
-	if (rank(want) > rank(cur))
-		this->LastRaiseTick = now;
-	else if (rank(want) < rank(cur) && now - this->LastRaiseTick < 30000) {
-		want = cur; why = "holddn"; }
-	else if (rank(want) < rank(cur) && rank(cur) >= 0) {
-		// gorilla.5: down ONE step at a time, 30 s apart: full -> 7 -> 5 -> 4. Straight from full speed to level 4
-		// meant the next pulse of a build started from 2,775 rpm (owner's log, 2026-10-27 17:20: 0x40 -> 0x04)
-		int step = cur == 64 ? 7 : (cur >= 6 ? 5 : 4);
-		if (rank(step) > rank(want)) {
-			want = step; why = "stepdn"; }
-		this->LastRaiseTick = now;                      // the next step down waits another 30 s
-	}
+	const auto held = CompileFanHold({want, why}, cur, t, target, hot, rising, guard, busy,
+		FanReadyForFull(cur, fan1speed, FanLevelRpm[7]), ::GetTickCount64(), this->FullHoldUntil, this->LastRaiseTick);
+	want = held.level;
+	why = held.reason;
 	this->LastWant = want;
 	strcpy_s(this->LastWhy, sizeof(this->LastWhy), why);
 

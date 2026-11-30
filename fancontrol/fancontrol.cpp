@@ -422,12 +422,74 @@ void FANCONTROL::SetupTaskbarAndTimers() {
 		::ShowWindow(this->hwndDialog, this->MinimizeToSysTray ? SW_HIDE : SW_MINIMIZE);
 	else
 		::ShowWindow(this->hwndDialog, TRUE);
+
+	if (!g_clientMode) this->StartWatchdog();
+}
+
+// Milliseconds awake: time spent asleep does not count towards a hang.
+static LONG64 AwakeMs() {
+	ULONGLONG t = 0;
+	::QueryUnbiasedInterruptTime(&t);
+	return static_cast<LONG64>(t / 10000);
+}
+
+void FANCONTROL::StartWatchdog() {
+	::InterlockedExchange64(&heartbeatMs, AwakeMs());
+	hWatchdogStop = ::CreateEvent(NULL, TRUE, FALSE, NULL);
+	if (hWatchdogStop) hWatchdog = ::CreateThread(NULL, 0, WatchdogThread, this, 0, NULL);
+}
+
+void FANCONTROL::StopWatchdog() {
+	if (hWatchdog) {
+		::SetEvent(hWatchdogStop);
+		::WaitForSingleObject(hWatchdog, INFINITE);
+		::CloseHandle(hWatchdog);
+		hWatchdog = NULL;
+	}
+	if (hWatchdogStop) {
+		::CloseHandle(hWatchdogStop);
+		hWatchdogStop = NULL;
+	}
+}
+
+// Ends a hung engine so the service restarts it; the control marker stays, so
+// the next start hands the fan back to BIOS. Never touches the EC or the UI:
+// either may be what is stuck.
+DWORD WINAPI FANCONTROL::WatchdogThread(LPVOID self) {
+	FANCONTROL* engine = static_cast<FANCONTROL*>(self);
+	while (::WaitForSingleObject(engine->hWatchdogStop, 1000) == WAIT_TIMEOUT) {
+		if (!engine->ActiveMode || engine->isPowerSuspendState || engine->FinalSeen || engine->m_needClose) {
+			::InterlockedExchange64(&engine->heartbeatMs, AwakeMs());
+			continue;
+		}
+		const LONG64 beat = ::InterlockedCompareExchange64(&engine->heartbeatMs, 0, 0);
+		if (!EngineHung(beat, AwakeMs(), engine->Cycle)) continue;
+		char path[MAX_PATH] = "";
+		if (::ExpandEnvironmentStringsA("%ProgramData%\\TPFanControl\\watchdog.log", path, MAX_PATH)) {
+			HANDLE file = ::CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS,
+				FILE_ATTRIBUTE_NORMAL, NULL);
+			if (file != INVALID_HANDLE_VALUE) {
+				SYSTEMTIME t;
+				::GetLocalTime(&t);
+				char line[160];
+				int n = sprintf_s(line, sizeof(line), "%04u-%02u-%02u %02u:%02u:%02u engine hung: process ended\r\n",
+					t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+				DWORD written = 0;
+				if (n > 0) ::WriteFile(file, line, n, &written, NULL);
+				::CloseHandle(file);
+			}
+		}
+		::TerminateProcess(::GetCurrentProcess(), 70);
+	}
+	return 0;
 }
 
 //-------------------------------------------------------------------------
 //  destructor
 //-------------------------------------------------------------------------
 FANCONTROL::~FANCONTROL() {
+	this->StopWatchdog();
+
 	if (this->hThread) {
 		::WaitForSingleObject(this->hThread, 2000);
 		this->hThread = NULL;
@@ -1694,6 +1756,7 @@ ULONG FANCONTROL::OnEndSession() {
 //  WM__NEWDATA handler
 //-------------------------------------------------------------------------
 ULONG FANCONTROL::OnNewData(WPARAM mp1) {
+	::InterlockedExchange64(&heartbeatMs, AwakeMs());
 	if (this->hThread) {
 		::WaitForSingleObject(this->hThread, INFINITE);
 		if (this->hThread)

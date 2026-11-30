@@ -296,6 +296,14 @@ protected:
 	bool startupChecked = false;
 	unsigned long long stallWriteFailingSince = 0;
 	bool discardWorkerSample = false;
+	// Hang watchdog. A mitigation only: it needs this process to be schedulable
+	// and killable, so it is not a firmware or driver timeout.
+	HANDLE hWatchdog = NULL;
+	HANDLE hWatchdogStop = NULL;
+	volatile LONG64 heartbeatMs = 0;
+	static DWORD WINAPI WatchdogThread(LPVOID self);
+	void StartWatchdog();
+	void StopWatchdog();
 	int rawSafetyTemp = 0;
 	ULONGLONG noRotationSince = 0;
 	ULONGLONG lastCompileSample = 0;

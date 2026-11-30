@@ -194,4 +194,33 @@ int main() {
         assert(tries == 15); // 6 fast, then one a minute for the rest of ten minutes
         assert(!HandbackDue(6, 1000, 60999) && HandbackDue(6, 1000, 61000));
     }
+	// Compile step-down on a simulated clock: full 30 s, then one step per 30 s.
+	{
+		unsigned long long hold = 0, raised = 0;
+		auto step = [&](int want, int current, bool ready, unsigned long long now) {
+			CompileDemand in = {want, "t"};
+			return CompileFanHold(in, current, 55, 70, false, false, false, false, ready, now, hold, raised);
+		};
+		assert(step(64, 7, true, 100000).level == 64);
+		assert(step(4, 64, true, 129999).level == 64);
+		assert(step(4, 64, true, 130000).level == 7);
+		assert(step(4, 7, true, 159999).level == 7);
+		assert(step(4, 7, true, 160000).level == 5);
+		assert(step(4, 5, true, 189999).level == 5);
+		assert(step(4, 5, true, 190000).level == 4);
+		assert(step(64, 4, false, 200000).level == 7);   // spin up before full
+	}
+
+	// Engine hang limit: six cycles, never under 60 s.
+	assert(!EngineHung(1000, 61000, 5));
+	assert(EngineHung(1000, 61001, 5));
+	assert(!EngineHung(1000, 91000, 15));
+	assert(EngineHung(1000, 91001, 15));
+	assert(!EngineHung(2000, 1000, 5));
+
+	// A stale cache that still matches the other source is refused; a frozen low
+	// EC value never lowers a fresh hot package value.
+	assert(CoolingTemperature(60, 60, 1000, 10000, 10000) == -1);
+	assert(CoolingTemperature(60, 60, 10000, 1000, 10000) == -1);
+	assert(CoolingTemperature(40, 90, 10000, 10000, 10000) == 90);
 }
