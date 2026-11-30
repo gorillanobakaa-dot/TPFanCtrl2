@@ -217,6 +217,10 @@ int main() {
 	assert(!EngineHung(1000, 91000, 15));
 	assert(EngineHung(1000, 91001, 15));
 	assert(!EngineHung(2000, 1000, 5));
+	// The guardian always allows the engine's own watchdog to act first.
+	assert(GuardianLimitMs(5) == 90000);
+	assert(GuardianLimitMs(15) == 120000);
+	assert(EngineHung(0, GuardianLimitMs(5), 5));
 
 	// A stale cache that still matches the other source is refused; a frozen low
 	// EC value never lowers a fresh hot package value.

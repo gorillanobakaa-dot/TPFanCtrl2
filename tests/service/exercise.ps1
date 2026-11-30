@@ -253,6 +253,45 @@ try {
     if (Test-Path $marker) { throw 'Marker present after verified handback' }
     Stop-Process -Id $solo.Id
     $solo.WaitForExit(20000) | Out-Null
+    # the guardian: a second process hands the fan back when the engine cannot
+    function Wait-Guardian([string]$Label, [int]$Skip, [int]$Timeout) {
+        $until = [datetime]::UtcNow.AddSeconds($Timeout)
+        do {
+            Start-Sleep -Milliseconds 500
+            $log = @(Get-Content "$data/watchdog.log" -ErrorAction SilentlyContinue | Select-Object -Skip $Skip)
+        } while (-not ($log -match 'guardian: fan handed back') -and [datetime]::UtcNow -lt $until)
+        if (-not ($log -match 'guardian: fan handed back')) { throw "$Label no guardian handback: $log" }
+        if (-not (Test-Path $marker)) { throw "$Label marker removed" }
+        $last = @(Get-Content "$runtime/register-writes.csv") -match ',0x2f,' | Select-Object -Last 1
+        if ($last -notmatch ',0x2f,0x80,0x80,') { throw "$Label last fan write: $last" }
+        "OK $Label" | Tee-Object -FilePath "$out/checks.txt" -Append | Out-Null
+        $log
+    }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class Freeze {
+    [DllImport("ntdll.dll")] public static extern int NtSuspendProcess(IntPtr process);
+}
+'@
+    foreach ($case in 'killed', 'suspended') {
+        Start-Mode 4 40 -NoStart
+        Remove-Item $marker -ErrorAction SilentlyContinue
+        $skip = @(Get-Content "$data/watchdog.log" -ErrorAction SilentlyContinue).Count
+        $solo = Start-Process $app -ArgumentList '-d' -WorkingDirectory $runtime -PassThru
+        Expect-Solo "engine owns manual level before it is $case" {param($s) $s.fan -eq '0x02' -and (Test-Path $marker)}
+        if ($case -eq 'killed') {
+            Stop-Process -Id $solo.Id
+            Wait-Guardian 'guardian hands back after engine death' $skip 40 | Out-Null
+        } else {
+            [Freeze]::NtSuspendProcess($solo.Handle) | Out-Null
+            $log = Wait-Guardian 'guardian ends a suspended engine and hands back' $skip 180
+            if (-not ($log -match 'guardian: no heartbeat')) { throw 'Suspended engine: no heartbeat timeout recorded' }
+        }
+        if (-not $solo.WaitForExit(20000)) { throw "Engine still running: $case" }
+    }
+    Remove-Item $marker -ErrorAction SilentlyContinue
+
     # every ordered pair of the five modes
     Start-Mode 2 40 -NoStart
     $solo = Start-Process $app -ArgumentList '-d' -WorkingDirectory $runtime -PassThru
