@@ -16,6 +16,13 @@ inline int GorillaFanLevel(int temp, int target, int floor, int current, bool ho
 	return floor;
 }
 
+// Rising: 3 C between two samples, or a smaller step at that rate (3 C per 5 s).
+// The plain 3 C case matters because a cycle often runs slightly over 5 s.
+inline bool CompileTempRising(int temp, int last, unsigned long long elapsed) {
+	if (elapsed < 1000 || elapsed > 15000 || temp <= last) return false;
+	return temp - last >= 3 || (temp - last) * 5000ULL >= 3 * elapsed;
+}
+
 struct CompileDemand {
 	int level;
 	const char* reason;
@@ -65,4 +72,15 @@ inline const char* BoardThermalLabel(int address) {
 
 inline bool BoardThermalReading(int address, int value) {
 	return BoardThermalLabel(address) && value > 0 && value < 125;
+}
+
+// ThinkPad L15 Gen 3 (machine type 21C3) has a dedicated EC window separate
+// from the ACPI ports. Without it, raw access would share ports 0x62/0x66 with
+// ACPI firmware, so fixed fan control is refused there.
+inline bool EcTransportAllowsControl(const char* productName, bool dedicatedWindow) {
+	if (dedicatedWindow || !productName) return true;
+	const char* type = "21C3";
+	for (; *type; ++type, ++productName)
+		if (*productName != *type) return true;
+	return false;
 }

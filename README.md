@@ -128,6 +128,12 @@ The EC is reached through one of two port drivers, tried in this order
   where TVicPort's driver is refused. The service prefers the dedicated ThinkPad EC window
   at 0x1600/0x1604. If the module cannot open it, startup tries the
   classic ports 0x62/0x66. The selected interface stays fixed until exit.
+  On a ThinkPad L15 Gen 3 (machine type 21C3) the classic ports are
+  never used for fan control: without the window the fan stays under
+  firmware control and the status reports `ec_window_unavailable_on_21C3`.
+  If the service process crashes, Windows restarts it after five seconds
+  and the new process returns the fan to the firmware. A hung or crashed
+  operating system is not covered.
 - **TVicPort** — put `TVicPort.dll` next to the exe with its kernel
   driver (`TVicPort64.sys` in `System32\drivers`) in place. Both ship
   with the original TPFanControl installer from the SourceForge days;
