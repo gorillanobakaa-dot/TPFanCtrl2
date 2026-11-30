@@ -1,3 +1,4 @@
+#include <initializer_list>
 #include "../fancontrol/ectransaction.h"
 #include "../fancontrol/fanpolicy.h"
 #include <cassert>
@@ -51,12 +52,56 @@ int main() {
             assert(GorillaFanLevel(20, target, floor, 2, false, true) == 64);
         }
     }
-    assert(CompileTempRising(43,40,5300));
-    assert(CompileTempRising(41,40,1000));
-    assert(!CompileTempRising(42,40,5300));
-    assert(!CompileTempRising(43,40,999));
-    assert(!CompileTempRising(43,40,15001));
-    assert(!CompileTempRising(40,43,5000));
+    // Any spacing between two readings, including the two L15 misses (40->43 and
+    // 44->47 on cycles just over 5 s) that the former rate rule did not count.
+    for (unsigned long long gap : {0ULL, 1ULL, 999ULL, 1000ULL, 4890ULL, 5015ULL, 5125ULL, 10000ULL,
+                                   15001ULL, 20000ULL, 100000ULL, 1000000000ULL, 3000000000ULL}) {
+        for (int from : {40, 44}) {
+            RiseTracker up, noise, down;
+            assert(!up.Sample(from, 7000));
+            assert(up.Sample(from + 3, 7000 + gap));
+            assert(!noise.Sample(from, 7000));
+            assert(!noise.Sample(from + 1, 7000 + gap));
+            assert(!down.Sample(from, 7000));
+            assert(!down.Sample(from - 3, 7000 + gap));
+        }
+    }
+    {
+        // A dip between two records, then the climb back.
+        RiseTracker dip;
+        assert(!dip.Sample(40, 1000));
+        assert(!dip.Sample(37, 1000));
+        assert(dip.Sample(40, 1000));
+        // Clock going backwards or wrapping: no division, no missed step.
+        for (unsigned long long start : {10000ULL, ~0ULL - 10}) {
+            RiseTracker odd;
+            assert(!odd.Sample(40, start));
+            assert(odd.Sample(43, start - 5000));
+            assert(!odd.Sample(43, start + 20000));
+        }
+        // Flapping by 2 C and a slow climb are not a rise; the target steps cover them.
+        RiseTracker flap, slow;
+        for (int i = 0; i < 100; ++i) assert(!flap.Sample(40 + 2 * (i % 2), 1000 + i * 5000ULL));
+        for (int i = 0; i < 20; ++i) assert(!slow.Sample(35 + i, 1000 + i * 10000ULL));
+        assert(CompileFanDemand(40, 50, false, false, false, false, 0).level == 7);
+        assert(CompileFanDemand(50, 50, false, false, false, false, 0).level == 64);
+        // Jittered cycle, a single spike, and a gap left by rejected sensor reads.
+        RiseTracker jitter;
+        assert(!jitter.Sample(40, 1000));
+        assert(jitter.Sample(43, 1000 + 4890));
+        assert(jitter.Sample(47, 1000 + 4890 + 5125));
+        assert(!jitter.Sample(46, 1000 + 4890 + 5125 + 5015));
+        assert(jitter.Sample(60, 1000 + 4890 + 5125 + 5015 + 90000));
+        RiseTracker climb, flicker, reset;
+        assert(!climb.Sample(40, 1000));
+        assert(!climb.Sample(41, 2000));
+        assert(!climb.Sample(42, 3000));
+        assert(climb.Sample(43, 4000));
+        for (int i = 0; i < 100; ++i) assert(!flicker.Sample(40 + i % 2, 1000 + i * 500ULL));
+        assert(!reset.Sample(40, 1000));
+        reset.Reset();
+        assert(!reset.Sample(60, 2000));
+    }
     assert(CompileFanDemand(49,70,false,false,false,false,0).level == 4);
     assert(CompileFanDemand(50,70,false,false,false,false,0).level == 5);
     assert(CompileFanDemand(40,70,false,false,false,true,1).level == 5);
