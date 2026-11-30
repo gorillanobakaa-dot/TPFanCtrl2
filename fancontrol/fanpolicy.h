@@ -40,6 +40,8 @@ struct RiseTracker {
 			}
 			at[count] = now;
 			temp[count++] = t;
+		} else if (t < temp[count - 1]) {
+			temp[count - 1] = t; // a dip between two records is still a start point
 		}
 		return rising;
 	}

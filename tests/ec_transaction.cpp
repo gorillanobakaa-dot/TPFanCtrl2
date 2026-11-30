@@ -67,6 +67,31 @@ int main() {
         }
     }
     {
+        // A dip between two records, then the climb back.
+        RiseTracker dip;
+        assert(!dip.Sample(40, 1000));
+        assert(!dip.Sample(37, 1000));
+        assert(dip.Sample(40, 1000));
+        // Clock going backwards or wrapping: no division, no missed step.
+        for (unsigned long long start : {10000ULL, ~0ULL - 10}) {
+            RiseTracker odd;
+            assert(!odd.Sample(40, start));
+            assert(odd.Sample(43, start - 5000));
+            assert(!odd.Sample(43, start + 20000));
+        }
+        // Flapping by 2 C and a slow climb are not a rise; the target steps cover them.
+        RiseTracker flap, slow;
+        for (int i = 0; i < 100; ++i) assert(!flap.Sample(40 + 2 * (i % 2), 1000 + i * 5000ULL));
+        for (int i = 0; i < 20; ++i) assert(!slow.Sample(35 + i, 1000 + i * 10000ULL));
+        assert(CompileFanDemand(40, 50, false, false, false, false, 0).level == 7);
+        assert(CompileFanDemand(50, 50, false, false, false, false, 0).level == 64);
+        // Jittered cycle, a single spike, and a gap left by rejected sensor reads.
+        RiseTracker jitter;
+        assert(!jitter.Sample(40, 1000));
+        assert(jitter.Sample(43, 1000 + 4890));
+        assert(jitter.Sample(47, 1000 + 4890 + 5125));
+        assert(!jitter.Sample(46, 1000 + 4890 + 5125 + 5015));
+        assert(jitter.Sample(60, 1000 + 4890 + 5125 + 5015 + 90000));
         RiseTracker climb, flicker, reset;
         assert(!climb.Sample(40, 1000));
         assert(!climb.Sample(41, 2000));
