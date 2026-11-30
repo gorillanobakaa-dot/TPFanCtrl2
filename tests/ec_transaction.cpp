@@ -110,4 +110,44 @@ int main() {
             assert(failed.calls == op && value == 7);
         }
     }
+
+    // Actuator outcomes and fan ownership.
+    {
+        int writes = 0;
+        auto good = [&](int) { ++writes; return true; };
+        auto bad = [&](int) { ++writes; return false; };
+        assert(ActuateFan(-1, 4, bad) == FanApply::Unchanged);
+        assert(ActuateFan(4, 4, bad) == FanApply::Unchanged && writes == 0);
+        assert(ActuateFan(7, 4, good) == FanApply::Applied && writes == 1);
+        assert(ActuateFan(64, 4, bad) == FanApply::Failed && writes == 2);
+        assert(FanOwner(true, false)[0] == 'u');
+        assert(FanOwner(true, true)[0] == 'f');
+        assert(FanOwner(false, false)[0] == 'e');
+    }
+
+    // Sample retry: simulated clock, an EC stalled until stallEnd.
+    {
+        unsigned long long clock = 0, stallEnd = 0, cost = 1000;
+        int attempts = 0, abortAfter = 99;
+        auto attempt = [&] {
+            ++attempts;
+            const bool stalled = clock < stallEnd;
+            clock += stalled ? cost : 10;
+            return !stalled;
+        };
+        auto now = [&] { return clock; };
+        auto pause = [&](unsigned long long ms) { clock += ms; };
+        auto stop = [&] { return attempts >= abortAfter; };
+        auto run = [&](unsigned long long stall, unsigned long long each, int limit) {
+            clock = 0; attempts = 0; stallEnd = stall; cost = each; abortAfter = limit;
+            return RetryEcSample(attempt, now, pause, stop);
+        };
+        assert(run(0, 1000, 99) && attempts == 1);
+        assert(run(3000, 1000, 99) && attempts == 4);          // the old two tries failed here
+        assert(!run(60000, 1000, 99) && clock <= 5000);        // persistent stall still fails in time
+        assert(!run(60000, 10, 99) && attempts == 4);          // fast mismatches are bounded
+        assert(!run(60000, 2400, 99) && attempts == 2);        // slow failures: no extra attempts
+        assert(!run(60000, 1000, 1) && attempts == 1);         // suspend or close stops retries
+        assert(!run(0, 1000, 0) && attempts == 0);
+    }
 }

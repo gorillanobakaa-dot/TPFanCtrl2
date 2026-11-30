@@ -19,6 +19,7 @@
 #define FANCONTROL_H
 
 #include "_prec.h"
+#include "fanpolicy.h"
 
 #pragma once
 
@@ -289,6 +290,7 @@ protected:
 	int liveTarget(int configured) const;
 	const char* faultReason = "none";
 	bool biosConfirmed = false;
+	FanApply lastApply = FanApply::Unchanged;
 	bool startupChecked = false;
 	bool discardWorkerSample = false;
 	int rawSafetyTemp = 0;

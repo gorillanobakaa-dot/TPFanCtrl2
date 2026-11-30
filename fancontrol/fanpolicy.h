@@ -23,6 +23,24 @@ inline bool CompileTempRising(int temp, int last, unsigned long long elapsed) {
 	return temp - last >= 3 || (temp - last) * 5000ULL >= 3 * elapsed;
 }
 
+// What one policy cycle did to the fan.
+enum class FanApply { Unchanged, Applied, Failed };
+
+// All policies actuate through this: -1 or the current level is no write.
+template <class Write> FanApply ActuateFan(int want, int current, Write write) {
+	if (want == -1 || want == current) return FanApply::Unchanged;
+	return write(want) ? FanApply::Applied : FanApply::Failed;
+}
+
+inline const char* FanApplyName(FanApply a) {
+	return a == FanApply::Applied ? "applied" : a == FanApply::Failed ? "failed" : "unchanged";
+}
+
+// Who drives the fan. "unknown": a safety handback the EC never confirmed.
+inline const char* FanOwner(bool fault, bool biosConfirmed) {
+	return biosConfirmed ? "firmware" : fault ? "unknown" : "engine";
+}
+
 struct CompileDemand {
 	int level;
 	const char* reason;
