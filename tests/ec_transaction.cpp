@@ -32,6 +32,12 @@ struct FakePorts {
 };
 
 int main() {
+    assert(EcTransportAllowsControl("21C3CTO1WW", true));
+    assert(!EcTransportAllowsControl("21C3CTO1WW", false));
+    assert(!EcTransportAllowsControl("21C3", false));
+    assert(EcTransportAllowsControl("21C4CTO1WW", false));
+    assert(EcTransportAllowsControl("21", false));
+    assert(EcTransportAllowsControl("", false));
     assert(!FanReadyForFull(7, 0, 3488));
     assert(!FanReadyForFull(7, 1500, 3488));
     assert(FanReadyForFull(7, 3450, 3488));

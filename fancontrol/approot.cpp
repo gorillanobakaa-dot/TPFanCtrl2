@@ -383,6 +383,28 @@ HANDLE CreateSharedEvent(const char* name) {
     return h;
 }
 
+// An engine that dies cannot hand the fan back itself. Have Windows restart it:
+// the new process finds the active-control marker and returns the fan to the
+// firmware. This covers a process crash only, not a hung or bugchecked system.
+static void RestartServiceOnCrash() {
+    SC_HANDLE mgr = ::OpenSCManager(NULL, NULL, SC_MANAGER_CONNECT);
+    if (!mgr)
+        return;
+
+    SC_HANDLE svc = ::OpenService(mgr, g_ServiceName, SERVICE_CHANGE_CONFIG | SERVICE_START);
+    if (svc) {
+        SC_ACTION restart[] = { { SC_ACTION_RESTART, 5000 } };
+        SERVICE_FAILURE_ACTIONS actions = { 0 };
+        actions.dwResetPeriod = 86400;
+        actions.cActions = 1;
+        actions.lpsaActions = restart;
+        ::ChangeServiceConfig2(svc, SERVICE_CONFIG_FAILURE_ACTIONS, &actions);
+        ::CloseServiceHandle(svc);
+    }
+
+    ::CloseServiceHandle(mgr);
+}
+
 VOID WINAPI ServiceMain(DWORD aArgc, LPTSTR* aArgv) {
     g_SvcHandle = RegisterServiceCtrlHandlerEx(g_ServiceName, Handler, NULL);
 
@@ -400,6 +422,7 @@ VOID WINAPI ServiceMain(DWORD aArgc, LPTSTR* aArgv) {
 
     // One context, SYSTEM, for as long as the service runs. Nothing is
     // started in anyone's session, so there is never a second one.
+    RestartServiceOnCrash();
     StartWorkerThread();
 
     return;

@@ -66,3 +66,14 @@ inline const char* BoardThermalLabel(int address) {
 inline bool BoardThermalReading(int address, int value) {
 	return BoardThermalLabel(address) && value > 0 && value < 125;
 }
+
+// ThinkPad L15 Gen 3 (machine type 21C3) has a dedicated EC window separate
+// from the ACPI ports. Without it, raw access would share ports 0x62/0x66 with
+// ACPI firmware, so fixed fan control is refused there.
+inline bool EcTransportAllowsControl(const char* productName, bool dedicatedWindow) {
+	if (dedicatedWindow || !productName) return true;
+	const char* type = "21C3";
+	for (; *type; ++type, ++productName)
+		if (*productName != *type) return true;
+	return false;
+}

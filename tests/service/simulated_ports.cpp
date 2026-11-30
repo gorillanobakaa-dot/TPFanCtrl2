@@ -5,15 +5,15 @@
 
 static unsigned char command, address, level = 0x80;
 static bool needAddress, ready;
-static int cpu = 40, stalled = 0, rejectFixed = 0, rejectBios = 0, otherSensor = 0;
+static int cpu = 40, stalled = 0, rejectFixed = 0, rejectBios = 0, otherSensor = 0, busy = 0;
 static unsigned readyPolls;
 
 static void loadSample() {
     FILE* f = nullptr;
     if (fopen_s(&f, "scenario.txt", "r") == 0) {
-        int t, stall, fixed, bios, other = 0;
-        if (fscanf_s(f, "%d%d%d%d%d", &t, &stall, &fixed, &bios, &other) >= 4) {
-            cpu = t; stalled = stall; rejectFixed = fixed; rejectBios = bios; otherSensor = other;
+        int t, stall, fixed, bios, other = 0, ecBusy = 0;
+        if (fscanf_s(f, "%d%d%d%d%d%d", &t, &stall, &fixed, &bios, &other, &ecBusy) >= 4) {
+            cpu = t; stalled = stall; rejectFixed = fixed; rejectBios = bios; otherSensor = other; busy = ecBusy;
         }
         fclose(f);
     }
@@ -32,6 +32,9 @@ extern "C" BOOL __stdcall OpenTVicPort() { return TRUE; }
 extern "C" void __stdcall CloseTVicPort() {}
 extern "C" unsigned char __stdcall ReadPort(unsigned short port) {
     if (port == 0x66) {
+        static ULONGLONG checked;
+        if (GetTickCount64() - checked >= 100) { checked = GetTickCount64(); loadSample(); }
+        if (busy) return 0x02; // input buffer full: the EC accepts nothing
         if (ready && readyPolls) { --readyPolls; return 0; }
         return ready ? 1 : 0;
     }

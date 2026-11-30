@@ -22,6 +22,17 @@
 #include "portaccess.h"
 #include "sharedstate.h"
 
+static bool EcTransportAllowedHere() {
+	char product[64] = "";
+	DWORD size = sizeof(product);
+	if (RegGetValueA(HKEY_LOCAL_MACHINE, "HARDWARE\\DESCRIPTION\\System\\BIOS",
+			"SystemProductName", RRF_RT_REG_SZ, NULL, product, &size) != ERROR_SUCCESS)
+		product[0] = '\0';
+	return EcTransportAllowsControl(product,
+		PortAccess_Backend() == PORTACCESS_PAWNIO && PortAccess_AllowsPort(0x1604));
+}
+
+
 extern bool g_clientMode;
 
 constexpr auto TP_ECOFFSET_FAN		  = (char)0x2F;    // 1 byte (binary xyzz zzz);
@@ -376,6 +387,10 @@ bool FANCONTROL::HandleData(void) {
 		this->CurrentMode = 1;
 		if (!biosConfirmed || State.FanCtrl != 0x80)
 			return false;
+	}
+	if (!coolingFault && ActiveMode && !EcTransportAllowedHere()) {
+		faultReason = "ec_window_unavailable_on_21C3";
+		return false; // firmware keeps the fan; the reason is in status and log
 	}
 	if (!coolingFault && !startupChecked && ActiveMode) {
 		startupChecked = true;

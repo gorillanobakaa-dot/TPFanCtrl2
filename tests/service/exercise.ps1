@@ -17,17 +17,18 @@ $guard = Join-Path $data guard-hold.txt
 $case = 'setup'
 $lastTs = ''
 $tray = $null
+$solo = $null
 $startedService = $false
 "time,case,pid,cpu_seconds,working_set,status" | Set-Content "$out/samples.csv"
 "tick,address,requested,observed,sim_cpu_c" | Set-Content "$runtime/register-writes.csv" -Encoding ascii
 Get-FileHash $app,$Simulator | Format-List | Out-File "$out/hashes.txt"
 
-function Scenario([int]$Cpu, [int]$Stall=0, [int]$RejectFixed=0, [int]$RejectBios=0, [int]$OtherSensor=0) {
+function Scenario([int]$Cpu, [int]$Stall=0, [int]$RejectFixed=0, [int]$RejectBios=0, [int]$OtherSensor=0, [int]$Busy=0) {
     $path = Join-Path $runtime 'scenario.txt'
-    [IO.File]::WriteAllText("$path.next","$Cpu $Stall $RejectFixed $RejectBios $OtherSensor")
+    [IO.File]::WriteAllText("$path.next","$Cpu $Stall $RejectFixed $RejectBios $OtherSensor $Busy")
     [IO.File]::Move("$path.next",$path,$true)
 }
-function Start-Mode([int]$Mode, [int]$Cpu, [int]$RequirePackage=0, [string]$ManFanSpeed='3') {
+function Start-Mode([int]$Mode, [int]$Cpu, [int]$RequirePackage=0, [string]$ManFanSpeed='3', [switch]$NoStart) {
     Scenario $Cpu
     @("RequireIntelPackage=$RequirePackage","PortBackend=tvicport","SingleFan=1","Active=$Mode","Cycle=1","Log2File=1","Log2csv=1",
       "StartMinimized=1","NoWaitMessage=1","ManFanSpeed=$ManFanSpeed","ManModeExit=78","GorillaTarget=50",
@@ -35,7 +36,7 @@ function Start-Mode([int]$Mode, [int]$Cpu, [int]$RequirePackage=0, [string]$ManF
       "FanLevelRpm=0 1765 2183 2588 2788 2986 3182 3488 4518") |
         Set-Content "$runtime/TPFanControl.ini" -Encoding ascii
     if (Test-Path $statusFile) { $script:lastTs = ((Get-Content $statusFile -Raw) -split ';')[0].Substring(3) }
-    Start-Service TPFanControl
+    if (-not $NoStart) { Start-Service TPFanControl }
 }
 function Expect([string]$Label,[scriptblock]$Condition,[int]$Timeout=35) {
     $script:case = $Label
@@ -61,6 +62,45 @@ function Expect([string]$Label,[scriptblock]$Condition,[int]$Timeout=35) {
         Start-Sleep -Milliseconds 300
     } while ([datetime]::UtcNow -lt $until)
     throw "Timeout in $Label. Last sample $line"
+}
+function Expect-Solo([string]$Label,[scriptblock]$Condition,[int]$Timeout=60) {
+    $until = [datetime]::UtcNow.AddSeconds($Timeout)
+    do {
+        if ($solo.HasExited) { throw "$Label engine exited $($solo.ExitCode)" }
+        $line = Get-Content $statusFile -Raw -ErrorAction SilentlyContinue
+        if ($line) {
+            $line = $line.Trim()
+            $s = ConvertFrom-StringData ($line.Replace(';',"`n"))
+            if ($s.ts -ne $script:lastTs) {
+                $script:lastTs = $s.ts
+                if (& $Condition $s) { "OK $Label $line" | Tee-Object -FilePath "$out/checks.txt" -Append; return }
+            }
+        }
+        Start-Sleep -Milliseconds 300
+    } while ([datetime]::UtcNow -lt $until)
+    throw "Timeout in $Label. Last sample $line"
+}
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class PowerPost {
+    delegate bool EnumProc(IntPtr window, IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc proc, IntPtr data);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
+    public static int Send(uint target, int power) {
+        int sent = 0;
+        EnumWindows((window, data) => {
+            uint pid; GetWindowThreadProcessId(window, out pid);
+            if (pid == target && PostMessage(window, 0x218, (IntPtr)power, IntPtr.Zero)) sent++;
+            return true;
+        }, IntPtr.Zero);
+        return sent;
+    }
+}
+'@
+function Send-Power([int]$Id,[int]$Power) {
+    if ([PowerPost]::Send($Id,$Power) -eq 0) { throw "No window to receive power event $Power" }
 }
 function Stop-Engine {
     Stop-Service TPFanControl
@@ -149,10 +189,42 @@ try {
     $ownPid = (Get-CimInstance Win32_Service -Filter "Name='TPFanControl'").ProcessId
     if ((Get-Process -Id $ownPid).Path -ne $app) { throw 'Unexpected service executable' }
     Stop-Process -Id $ownPid -Force
-    (Get-Service TPFanControl).WaitForStatus('Stopped',[timespan]::FromSeconds(20))
-    Start-Mode 4 40
+    # no manual start: the service's own failure action must bring it back
+    $until = [datetime]::UtcNow.AddSeconds(40)
+    do {
+        Start-Sleep -Milliseconds 500
+        $again = Get-CimInstance Win32_Service -Filter "Name='TPFanControl'"
+    } while (($again.State -ne 'Running' -or $again.ProcessId -eq $ownPid) -and [datetime]::UtcNow -lt $until)
+    if ($again.State -ne 'Running' -or $again.ProcessId -eq $ownPid) { throw 'Windows did not restart the engine' }
     Expect 'restart after process loss' {param($s) $s.fault -eq '1' -and $s.bios_verified -eq '1' -and $s.mode -eq '1'}
     Stop-Engine
+    # Suspend while the EC is busy. A test cannot raise a real power event, so
+    # run the same engine without the service and post the window message.
+    Start-Mode 4 40 -NoStart
+    # a stopped service would be started by the plain engine; keep it out of the way
+    Set-Service TPFanControl -StartupType Disabled
+    $solo = Start-Process $app -ArgumentList '-d' -WorkingDirectory $runtime -PassThru
+    Expect-Solo 'solo engine owns manual level' {param($s) $s.fan -eq '0x02' -and (Test-Path $marker)}
+    Scenario 40 -Busy 1
+    Send-Power $solo.Id 4
+    Start-Sleep -Seconds 8
+    $writes = @(Get-Content "$runtime/register-writes.csv").Count
+    if (-not (Test-Path $marker)) { throw 'Marker cleared although the EC never took the handback' }
+    Start-Sleep -Seconds 5
+    if (@(Get-Content "$runtime/register-writes.csv").Count -ne $writes) { throw 'EC written while busy and suspended' }
+    Scenario 40
+    Send-Power $solo.Id 18
+    Expect-Solo 'resume after busy suspend hands back' {param($s) $s.fault -eq '1' -and
+        $s.bios_verified -eq '1' -and $s.mode -eq '1' -and $s.fan -eq '0x80'}
+    $after = @(Get-Content "$runtime/register-writes.csv") | Select-Object -Skip $writes
+    if ($after | Where-Object { ($_ -split ',')[1] -eq '0x2f' -and ($_ -split ',')[2] -ne '0x80' }) {
+        throw 'Fixed level written after a failed suspend handback'
+    }
+    if (Test-Path $marker) { throw 'Marker present after verified handback' }
+    Stop-Process -Id $solo.Id
+    $solo.WaitForExit(20000) | Out-Null
+    Set-Service TPFanControl -StartupType Manual
+
     Start-Mode 4 40 1
     Expect 'missing package hands back to firmware' {param($s) $s.package_c -eq '-1' -and
         $s.sample_ok -eq '0' -and $s.fault -eq '1' -and $s.bios_verified -eq '1' -and $s.fan -eq '0x80'}
@@ -164,6 +236,7 @@ try {
     'OK no single-fan bank writes' | Tee-Object -FilePath "$out/checks.txt" -Append
 } finally {
     if ($tray -and !$tray.HasExited) { Stop-Process -Id $tray.Id -ErrorAction SilentlyContinue }
+    if ($solo -and !$solo.HasExited) { Stop-Process -Id $solo.Id -ErrorAction SilentlyContinue }
     if ($startedService) { Stop-Service TPFanControl -ErrorAction Continue }
     foreach ($name in 'TPFanControl.log','TPFanControl_csv.txt','TPFanControl.ini','register-writes.csv') {
         if (Test-Path "$runtime/$name") { Copy-Item "$runtime/$name" $out }

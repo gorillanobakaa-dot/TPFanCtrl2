@@ -26,7 +26,7 @@ jobs:
           cmake --build service-fixture --config Release
       - name: Exercise the release executable as a Windows service
         if: runner.os == 'Windows' && github.event_name == 'pull_request'
-        timeout-minutes: 8
+        timeout-minutes: 12
         shell: pwsh
         run: ./tests/service/exercise.ps1 -Engine ./fancontrol/Release/TPFanControl.exe -Simulator ./service-fixture/Release/TVicPort.dll -OutputDir ./service-evidence
       - name: Save service readings and event logs
