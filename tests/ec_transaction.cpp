@@ -51,6 +51,12 @@ int main() {
             assert(GorillaFanLevel(20, target, floor, 2, false, true) == 64);
         }
     }
+    assert(CompileTempRising(43,40,5300));
+    assert(CompileTempRising(41,40,1000));
+    assert(!CompileTempRising(42,40,5300));
+    assert(!CompileTempRising(43,40,999));
+    assert(!CompileTempRising(43,40,15001));
+    assert(!CompileTempRising(40,43,5000));
     assert(CompileFanDemand(49,70,false,false,false,false,0).level == 4);
     assert(CompileFanDemand(50,70,false,false,false,false,0).level == 5);
     assert(CompileFanDemand(40,70,false,false,false,true,1).level == 5);

@@ -16,6 +16,13 @@ inline int GorillaFanLevel(int temp, int target, int floor, int current, bool ho
 	return floor;
 }
 
+// Rising: 3 C between two samples, or a smaller step at that rate (3 C per 5 s).
+// The plain 3 C case matters because a cycle often runs slightly over 5 s.
+inline bool CompileTempRising(int temp, int last, unsigned long long elapsed) {
+	if (elapsed < 1000 || elapsed > 15000 || temp <= last) return false;
+	return temp - last >= 3 || (temp - last) * 5000ULL >= 3 * elapsed;
+}
+
 struct CompileDemand {
 	int level;
 	const char* reason;
