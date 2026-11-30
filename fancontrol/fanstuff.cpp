@@ -655,7 +655,8 @@ bool FANCONTROL::CompileControl(void) {
 		FullHoldUntil = LastRaiseTick = lastCompileSample = 0;
 	}
 	const ULONGLONG elapsed = tick - lastCompileSample;
-	bool rising = lastCompileSample && CompileTempRising(t, LastCpuTemp, elapsed);
+	if (!lastCompileSample) riseTracker.Reset();
+	bool rising = riseTracker.Sample(t, tick);
 	if (!lastCompileSample || elapsed >= 1000) {
 		lastCompileSample = tick;
 		LastPrev = LastCpuTemp;

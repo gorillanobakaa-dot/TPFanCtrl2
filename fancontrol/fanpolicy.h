@@ -16,12 +16,34 @@ inline int GorillaFanLevel(int temp, int target, int floor, int current, bool ho
 	return floor;
 }
 
-// Rising: 3 C between two samples, or a smaller step at that rate (3 C per 5 s).
-// The plain 3 C case matters because a cycle often runs slightly over 5 s.
-inline bool CompileTempRising(int temp, int last, unsigned long long elapsed) {
-	if (elapsed < 1000 || elapsed > 15000 || temp <= last) return false;
-	return temp - last >= 3 || (temp - last) * 5000ULL >= 3 * elapsed;
-}
+// Rising: 3 C above the previous reading, however far apart the two are (no
+// division, so a zero or tiny spacing is safe), or 3 C above any reading of the
+// last 5 s, which catches a climb seen in 1 C steps. 1 C sensor noise never
+// counts. Reset() drops the history (mode change, sleep).
+struct RiseTracker {
+	static const int kept = 8;
+	unsigned long long at[kept] = {};
+	int temp[kept] = {};
+	int count = 0;
+
+	void Reset() { count = 0; }
+
+	bool Sample(int t, unsigned long long now) {
+		bool rising = count && t - temp[count - 1] >= 3;
+		for (int i = 0; i < count; ++i)
+			if (now - at[i] <= 5000 && t - temp[i] >= 3) rising = true;
+		// Keep at most one reading per second; faster calls compare against it.
+		if (!count || now - at[count - 1] >= 1000) {
+			if (count == kept) {
+				for (int i = 1; i < kept; ++i) { at[i - 1] = at[i]; temp[i - 1] = temp[i]; }
+				--count;
+			}
+			at[count] = now;
+			temp[count++] = t;
+		}
+		return rising;
+	}
+};
 
 struct CompileDemand {
 	int level;

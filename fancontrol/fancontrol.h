@@ -23,6 +23,7 @@
 #pragma once
 
 #include "winstuff.h"
+#include "fanpolicy.h"
 #include "TaskbarTextIcon.h"
 
 // the Gorilla build is in the title, so the owner can see which build runs (gorilla.4, 2026-10-13)
@@ -294,6 +295,7 @@ protected:
 	int rawSafetyTemp = 0;
 	ULONGLONG noRotationSince = 0;
 	ULONGLONG lastCompileSample = 0;
+	RiseTracker riseTracker;
 	ULONGLONG lastLoadSample = 0;
 	void RecoverCooling(const char* reason);
 	static int ParseManualLevel(const char* text);

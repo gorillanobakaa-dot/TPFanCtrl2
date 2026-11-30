@@ -1,3 +1,4 @@
+#include <initializer_list>
 #include "../fancontrol/ectransaction.h"
 #include "../fancontrol/fanpolicy.h"
 #include <cassert>
@@ -51,12 +52,31 @@ int main() {
             assert(GorillaFanLevel(20, target, floor, 2, false, true) == 64);
         }
     }
-    assert(CompileTempRising(43,40,5300));
-    assert(CompileTempRising(41,40,1000));
-    assert(!CompileTempRising(42,40,5300));
-    assert(!CompileTempRising(43,40,999));
-    assert(!CompileTempRising(43,40,15001));
-    assert(!CompileTempRising(40,43,5000));
+    // Any spacing between two readings, including the two L15 misses (40->43 and
+    // 44->47 on cycles just over 5 s) that the former rate rule did not count.
+    for (unsigned long long gap : {0ULL, 1ULL, 999ULL, 1000ULL, 4890ULL, 5015ULL, 5125ULL, 10000ULL,
+                                   15001ULL, 20000ULL, 100000ULL, 1000000000ULL, 3000000000ULL}) {
+        for (int from : {40, 44}) {
+            RiseTracker up, noise, down;
+            assert(!up.Sample(from, 7000));
+            assert(up.Sample(from + 3, 7000 + gap));
+            assert(!noise.Sample(from, 7000));
+            assert(!noise.Sample(from + 1, 7000 + gap));
+            assert(!down.Sample(from, 7000));
+            assert(!down.Sample(from - 3, 7000 + gap));
+        }
+    }
+    {
+        RiseTracker climb, flicker, reset;
+        assert(!climb.Sample(40, 1000));
+        assert(!climb.Sample(41, 2000));
+        assert(!climb.Sample(42, 3000));
+        assert(climb.Sample(43, 4000));
+        for (int i = 0; i < 100; ++i) assert(!flicker.Sample(40 + i % 2, 1000 + i * 500ULL));
+        assert(!reset.Sample(40, 1000));
+        reset.Reset();
+        assert(!reset.Sample(60, 2000));
+    }
     assert(CompileFanDemand(49,70,false,false,false,false,0).level == 4);
     assert(CompileFanDemand(50,70,false,false,false,false,0).level == 5);
     assert(CompileFanDemand(40,70,false,false,false,true,1).level == 5);
