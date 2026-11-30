@@ -31,6 +31,8 @@ struct IntelCoolingSample { double watts = -1; int thermal = -1, powerLimit = -1
 	int windowsLimitFlags = -1, windowsLimitPercent = -1, reportedMHz = -1; };
 IntelCoolingSample PortAccess_ReadCoolingPower();
 int PortAccess_ReadIntelPackage();
+// portio.cpp: hand the fan(s) back to firmware (0x80), verified; for the guardian.
+bool EcFirmwareHandback(bool singleFan);
 bool PortAccess_Open(void);
 void PortAccess_Close(void);
 

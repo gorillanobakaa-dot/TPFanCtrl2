@@ -45,6 +45,9 @@ constexpr const char* FANCONTROLVERSIOND = "2.5.1-gorilla.6 Dual Fan";
 constexpr auto BUFFER_SIZE = 1024; // 1k
 constexpr auto ACK_MESG_RECV = "Message received successfully";
 
+// %ProgramData%/TPFanControl/watchdog.log, shared with the guardian.
+void AppendWatchdogLog(const char* what);
+
 class FANCONTROL {
 protected:
 	HINSTANCE hinstapp;
@@ -304,6 +307,9 @@ protected:
 	static DWORD WINAPI WatchdogThread(LPVOID self);
 	void StartWatchdog();
 	void StopWatchdog();
+	HANDLE hBeat = NULL; // signalled with every heartbeat, for the guardian
+	void Beat();
+	void StartGuardian();
 	int rawSafetyTemp = 0;
 	ULONGLONG noRotationSince = 0;
 	ULONGLONG lastCompileSample = 0;

@@ -437,7 +437,57 @@ static LONG64 AwakeMs() {
 	return static_cast<LONG64>(t / 10000);
 }
 
+void AppendWatchdogLog(const char* what) {
+	char path[MAX_PATH] = "";
+	if (!::ExpandEnvironmentStringsA("%ProgramData%\\TPFanControl\\watchdog.log", path, MAX_PATH)) return;
+	HANDLE file = ::CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+		OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (file == INVALID_HANDLE_VALUE) return;
+	SYSTEMTIME t;
+	::GetLocalTime(&t);
+	char line[200];
+	int n = sprintf_s(line, sizeof(line), "%04u-%02u-%02u %02u:%02u:%02u %s\r\n",
+		t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, what);
+	DWORD written = 0;
+	if (n > 0) ::WriteFile(file, line, n, &written, NULL);
+	::CloseHandle(file);
+}
+
+void FANCONTROL::Beat() {
+	::InterlockedExchange64(&heartbeatMs, AwakeMs());
+	if (hBeat) ::SetEvent(hBeat);
+}
+
+// A second process, so a suspended or wedged engine cannot silence it. It holds
+// only a handle to this process and the heartbeat event.
+void FANCONTROL::StartGuardian() {
+	if (hBeat) return;
+	SECURITY_ATTRIBUTES inherit = { sizeof(inherit), NULL, TRUE };
+	hBeat = ::CreateEventA(&inherit, FALSE, FALSE, NULL);
+	HANDLE self = NULL;
+	char exe[MAX_PATH] = "", command[MAX_PATH + 96] = "";
+	bool ok = hBeat && ::GetModuleFileNameA(NULL, exe, MAX_PATH)
+		&& ::DuplicateHandle(::GetCurrentProcess(), ::GetCurrentProcess(), ::GetCurrentProcess(),
+			&self, SYNCHRONIZE | PROCESS_TERMINATE, TRUE, 0);
+	if (ok) {
+		sprintf_s(command, sizeof(command), "\"%s\" --guard %llu %llu %lu %d", exe,
+			(unsigned long long)(ULONG_PTR)self, (unsigned long long)(ULONG_PTR)hBeat,
+			GuardianLimitMs(this->Cycle), this->SingleFan ? 1 : 0);
+		STARTUPINFOA startup = { sizeof(startup) };
+		PROCESS_INFORMATION child = {};
+		ok = ::CreateProcessA(exe, command, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL,
+			&startup, &child) != FALSE;
+		if (ok) {
+			::CloseHandle(child.hThread);
+			::CloseHandle(child.hProcess);
+		}
+	}
+	if (self) ::CloseHandle(self);
+	if (!ok) AppendWatchdogLog("guardian not started");
+}
+
 void FANCONTROL::StartWatchdog() {
+	this->StartGuardian();
 	::InterlockedExchange64(&heartbeatMs, AwakeMs());
 	hWatchdogStop = ::CreateEvent(NULL, TRUE, FALSE, NULL);
 	if (hWatchdogStop) hWatchdog = ::CreateThread(NULL, 0, WatchdogThread, this, 0, NULL);
@@ -463,26 +513,12 @@ DWORD WINAPI FANCONTROL::WatchdogThread(LPVOID self) {
 	FANCONTROL* engine = static_cast<FANCONTROL*>(self);
 	while (::WaitForSingleObject(engine->hWatchdogStop, 1000) == WAIT_TIMEOUT) {
 		if (!engine->ActiveMode || engine->isPowerSuspendState || engine->FinalSeen || engine->m_needClose) {
-			::InterlockedExchange64(&engine->heartbeatMs, AwakeMs());
+			engine->Beat();
 			continue;
 		}
 		const LONG64 beat = ::InterlockedCompareExchange64(&engine->heartbeatMs, 0, 0);
 		if (!EngineHung(beat, AwakeMs(), engine->Cycle)) continue;
-		char path[MAX_PATH] = "";
-		if (::ExpandEnvironmentStringsA("%ProgramData%\\TPFanControl\\watchdog.log", path, MAX_PATH)) {
-			HANDLE file = ::CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS,
-				FILE_ATTRIBUTE_NORMAL, NULL);
-			if (file != INVALID_HANDLE_VALUE) {
-				SYSTEMTIME t;
-				::GetLocalTime(&t);
-				char line[160];
-				int n = sprintf_s(line, sizeof(line), "%04u-%02u-%02u %02u:%02u:%02u engine hung: process ended\r\n",
-					t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
-				DWORD written = 0;
-				if (n > 0) ::WriteFile(file, line, n, &written, NULL);
-				::CloseHandle(file);
-			}
-		}
+		AppendWatchdogLog("engine hung: process ended");
 		::TerminateProcess(::GetCurrentProcess(), 70);
 	}
 	return 0;
@@ -1760,7 +1796,7 @@ ULONG FANCONTROL::OnEndSession() {
 //  WM__NEWDATA handler
 //-------------------------------------------------------------------------
 ULONG FANCONTROL::OnNewData(WPARAM mp1) {
-	::InterlockedExchange64(&heartbeatMs, AwakeMs());
+	this->Beat();
 	if (this->hThread) {
 		::WaitForSingleObject(this->hThread, INFINITE);
 		if (this->hThread)

@@ -141,6 +141,47 @@ struct SystemEcPorts {
 	void pause() { Sleep(DEFAULT_SLEEP_TICKS); }
 };
 
+bool EcFirmwareHandback(bool singleFan) {
+	HANDLE mutex = ::CreateMutexA(NULL, FALSE, "Global\\Access_EC");
+	if (!mutex) return false;
+	const DWORD wait = ::WaitForSingleObject(mutex, 5000);
+	if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) {
+		::CloseHandle(mutex);
+		return false;
+	}
+	bool done = false;
+	for (const auto& layout : EC_PORT_LAYOUTS) {
+		if (!PortAccess_AllowsPort(static_cast<USHORT>(layout.ctrl))) continue;
+		SystemEcPorts bus;
+		auto io = [&](uint8_t reg, uint8_t& value, bool write) {
+			return TransferEcByte(bus, layout.ctrl, layout.data, reg, value, write,
+				bus.now() + DEFAULT_TIMEOUT_MS);
+		};
+		bool all = true;
+		for (int bank = 0; bank < (singleFan ? 1 : 2); bank++) {
+			bool ok = true;
+			if (!singleFan) {
+				uint8_t select = 0, seen = 0;
+				ok = io(0x31, select, false);
+				select = static_cast<uint8_t>((select & ~1) | bank);
+				ok = ok && io(0x31, select, true) && io(0x31, seen, false) && seen == select;
+			}
+			uint8_t level = 0x80, seen = 0;
+			ok = ok && io(0x2f, level, true);
+			if (ok) ::Sleep(100);
+			ok = ok && io(0x2f, seen, false) && seen == level;
+			all = all && ok;
+		}
+		if (all) {
+			done = true;
+			break;
+		}
+	}
+	::ReleaseMutex(mutex);
+	::CloseHandle(mutex);
+	return done;
+}
+
 //-------------------------------------------------------------------------
 // read a byte from the embedded controller (EC) via port io 
 //-------------------------------------------------------------------------

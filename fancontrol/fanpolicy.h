@@ -136,6 +136,12 @@ inline bool EngineHung(unsigned long long lastSample, unsigned long long now, in
 	return now > lastSample && now - lastSample > limit;
 }
 
+// The guardian process waits this long for a heartbeat before it ends the
+// engine: 30 s past the engine's own watchdog, which gets the first try.
+inline unsigned long GuardianLimitMs(int cycleSeconds) {
+	return (cycleSeconds > 10 ? cycleSeconds * 6000UL : 60000UL) + 30000UL;
+}
+
 inline int DecodePackageTemperature(unsigned long long target, unsigned long long status) {
 	int tjMax = (target >> 16) & 0xff;
 	int delta = (status >> 16) & 0x7f;
