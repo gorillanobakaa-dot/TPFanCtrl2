@@ -227,4 +227,17 @@ int main() {
 	assert(CoolingTemperature(60, 60, 1000, 10000, 10000) == -1);
 	assert(CoolingTemperature(60, 60, 10000, 1000, 10000) == -1);
 	assert(CoolingTemperature(40, 90, 10000, 10000, 10000) == 90);
+
+	// Hot in BIOS takes over; cool stays; only an owner who chose BIOS gets it back.
+	assert(HotBios(true, 1, 80, false) == HotAction::TakeOver);
+	assert(HotBios(true, 4, 86, false) == HotAction::TakeOver);
+	assert(HotBios(true, 1, 79, false) == HotAction::Keep);
+	assert(HotBios(true, 1, 0, false) == HotAction::Keep);
+	assert(HotBios(false, 1, 75, true) == HotAction::Keep);
+	assert(HotBios(false, 1, 69, true) == HotAction::ReturnBios);
+	assert(HotBios(false, 4, 40, true) == HotAction::Keep);
+	assert(HotBios(false, 1, 0, true) == HotAction::Keep);
+	assert(HottestCpu(40, 90, 10000, 10000) == 90);
+	assert(HottestCpu(85, 90, 1000, 10000) == 85);
+	assert(HottestCpu(0, -1, 0, 10000) == 0);
 }

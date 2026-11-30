@@ -378,11 +378,34 @@ bool FANCONTROL::HandleData(void) {
 				this->GorillaFloor = shared->cmdGorillaFloor;
 			this->GorillaToDialog();
 			this->ModeToDialog(shared->cmdMode);
+    this->OwnerMode = shared->cmdMode;
 			requestedMode = shared->cmdMode;
 		}
 	}
 
 	this->CurrentModeFromDialog();
+ // A session that ended without a handback: once firmware control is verified
+ // and the readings are good, the owner's mode comes back.
+ if (coolingFault && restorePending && biosConfirmed && static_cast<unsigned char>(State.FanCtrl) == 0x80 && OwnerMode >= 2 &&
+     (packageRequired ? CoolingTemperature(State.Sensors[0], packageC, State.ecAt, packageAt, GetTickCount64())
+                      : static_cast<unsigned char>(State.Sensors[0])) > 0) {
+  restorePending = false;
+  TakeCooling(OwnerMode);
+ }
+ if (ActiveMode && EcTransportAllowedHere()) {
+  const HotAction hot = HotBios(coolingFault || CurrentMode == 1, OwnerMode,
+      HottestCpu(static_cast<unsigned char>(State.Sensors[0]), packageC, packageAt, GetTickCount64()), hotTakeover);
+  if (hot == HotAction::TakeOver) {
+   Trace("CPU hot with the fan under BIOS control: taking over in Gorilla mode");
+   TakeCooling(4);
+   hotTakeover = true;
+  } else if (hot == HotAction::ReturnBios) {
+   Trace("CPU cool again: returning to the BIOS mode the owner chose");
+   hotTakeover = false;
+   ModeToDialog(1);
+   CurrentMode = 1;
+  }
+ }
 	if (coolingFault) {
 		this->ModeToDialog(1);
 		this->CurrentMode = 1;
@@ -395,8 +418,11 @@ bool FANCONTROL::HandleData(void) {
 	}
 	if (!coolingFault && !startupChecked && ActiveMode) {
 		startupChecked = true;
-		if (State.FanCtrl != 0x80)
-			return false; // unknown previous owner: latch the fault and verify BIOS
+		if (State.FanCtrl != 0x80) {
+		 restorePending = true;
+		 return false; // unknown previous owner: latch the fault and verify BIOS
+		}
+		ChangeControlMarker(false); // firmware has the fan: a leftover marker is stale
 	}
 	if (CurrentMode >= 2 && CurrentMode <= 5) {
 		int cpu = static_cast<unsigned char>(State.Sensors[0]);
@@ -927,11 +953,33 @@ bool FANCONTROL::SmartControl(void) {
 //-------------------------------------------------------------------------
 //  set fan state via EC
 //-------------------------------------------------------------------------
+void FANCONTROL::TakeCooling(int mode) {
+ coolingFault = false;
+ faultReason = "none";
+ noRotationSince = 0;
+ monitoredLevel = -1;
+ startupChecked = true;
+ ModeToDialog(mode);
+ CurrentMode = mode;
+}
+
+// A failed cycle must not leave a hot CPU on the firmware curve: full speed in
+// Gorilla mode. False when the CPU is not hot or the write does not land.
+bool FANCONTROL::HotFullSpeed() {
+ if (!ActiveMode || !EcTransportAllowedHere() ||
+     HottestCpu(static_cast<unsigned char>(State.Sensors[0]), packageC, packageAt, GetTickCount64()) < kHotTakeoverC ||
+     !SetFan("CPU hot after a failed cycle", 64))
+  return false;
+ TakeCooling(4);
+ hotTakeover = true;
+ return true;
+}
+
 void FANCONTROL::HandleStalledSample() {
 	// A latched fault, or a machine where fixed levels are refused, keeps the
 	// firmware handback.
 	if (coolingFault || !EcTransportAllowedHere()) {
-		RecoverCooling("EC sample failed");
+  if (!HotFullSpeed()) RecoverCooling("EC sample failed");
 		return;
 	}
 	if (CurrentMode < 2) return; // BIOS mode: firmware already has the fan

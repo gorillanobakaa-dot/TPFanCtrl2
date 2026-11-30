@@ -297,6 +297,11 @@ protected:
 	ULONGLONG handbackAt = 0;
 	FanApply lastApply = FanApply::Unchanged;
 	bool startupChecked = false;
+  int OwnerMode = 0;           // the mode the owner last chose
+  bool hotTakeover = false;    // the engine took the fan from BIOS because the CPU was hot
+  bool restorePending = false; // an interrupted session: restore OwnerMode once BIOS is verified
+  void TakeCooling(int mode);
+  bool HotFullSpeed();
 	unsigned long long stallWriteFailingSince = 0;
 	bool discardWorkerSample = false;
 	// Hang watchdog. A mitigation only: it needs this process to be schedulable

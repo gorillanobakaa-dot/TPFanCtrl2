@@ -142,6 +142,16 @@ try {
     $startedService = $true
     Start-Mode 1 40
     Expect 'BIOS startup' {param($s) $s.mode -eq '1' -and $s.fan -eq '0x80'}
+    Scenario 85
+    Expect 'hot in BIOS goes to Gorilla' {param($s) $s.mode -eq '4' -and $s.fault -eq '0' -and $s.fan -eq '0x40'}
+    Scenario 75
+    Expect 'Gorilla kept until cool' {param($s) $s.cpu -eq '75' -and $s.mode -eq '4'}
+    Scenario 65
+    Expect 'cool again returns to the chosen BIOS' {param($s) $s.mode -eq '1' -and $s.fan -eq '0x80'}
+    if (-not (Select-String -LiteralPath "$runtime/TPFanControl.ini" -Pattern '^Active=1' -Quiet)) { throw 'Takeover overwrote the chosen mode' }
+    Scenario 79
+    Expect 'warm in BIOS stays in BIOS' {param($s) $s.cpu -eq '79' -and $s.mode -eq '1' -and $s.fan -eq '0x80'}
+    Scenario 40
     $tray = Start-Process -FilePath $app -WorkingDirectory $runtime -WindowStyle Hidden -PassThru
     Expect 'tray attached while service owns fan' {param($s) !$tray.HasExited -and
         (Select-String -LiteralPath "$runtime/TPFanControl.log" -SimpleMatch -Pattern 'running as a client' -Quiet)}
@@ -226,7 +236,7 @@ try {
         $again = Get-CimInstance Win32_Service -Filter "Name='TPFanControl'"
     } while (($again.State -ne 'Running' -or $again.ProcessId -eq $ownPid) -and [datetime]::UtcNow -lt $until)
     if ($again.State -ne 'Running' -or $again.ProcessId -eq $ownPid) { throw 'Windows did not restart the engine' }
-    Expect 'restart after process loss' {param($s) $s.fault -eq '1' -and $s.bios_verified -eq '1' -and $s.mode -eq '1'}
+    Expect 'restart after process loss restores Gorilla' {param($s) $s.fault -eq '0' -and $s.mode -eq '4' -and $s.fan -eq '0x02'}
     Stop-Engine
     # Suspend while the EC is busy. A test cannot raise a real power event, so
     # run the same engine without the service and post the window message.
@@ -344,7 +354,7 @@ public static class Freeze {
     if (-not (Select-String -LiteralPath "$data/watchdog.log" -SimpleMatch -Pattern 'engine hung' -Quiet)) {
         throw 'No watchdog record of the hang'
     }
-    Expect 'restart after worker hang' {param($s) $s.fault -eq '1' -and $s.bios_verified -eq '1' -and $s.mode -eq '1'}
+    Expect 'restart after worker hang restores Gorilla' {param($s) $s.fault -eq '0' -and $s.mode -eq '4' -and $s.fan -eq '0x02'}
     Stop-Engine
 } finally {
     if ($tray -and !$tray.HasExited) { Stop-Process -Id $tray.Id -ErrorAction SilentlyContinue }

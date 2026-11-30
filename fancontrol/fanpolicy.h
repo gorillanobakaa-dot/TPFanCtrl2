@@ -156,6 +156,26 @@ inline int CoolingTemperature(int ec, int package, unsigned long long ecAt,
 	return ec > package ? ec : package;
 }
 
+// The firmware curve may not keep a hot CPU: at kHotTakeoverC the engine takes
+// the fan in Gorilla mode. It gives it back only below kHotReturnC, and only to
+// an owner who picked BIOS.
+constexpr int kHotTakeoverC = 80, kHotReturnC = 70;
+
+// Hottest plausible CPU reading; 0 when there is none.
+inline int HottestCpu(int ec, int package, unsigned long long packageAt, unsigned long long now) {
+ const int fromEc = ec > 0 && ec < 128 ? ec : 0;
+ const int fromPackage = package > 0 && package <= 125 && packageAt && now - packageAt <= 5000 ? package : 0;
+ return fromEc > fromPackage ? fromEc : fromPackage;
+}
+
+enum class HotAction { Keep, TakeOver, ReturnBios };
+
+inline HotAction HotBios(bool inBios, int ownerMode, int hottest, bool takenOver) {
+ if (inBios && hottest >= kHotTakeoverC) return HotAction::TakeOver;
+ if (takenOver && ownerMode == 1 && hottest > 0 && hottest < kHotReturnC) return HotAction::ReturnBios;
+ return HotAction::Keep;
+}
+
 // Board channels published in sensors-gorilla v3.0.3, win_sensors.rs.
 inline const char* BoardThermalLabel(int address) {
 	switch (address) {
