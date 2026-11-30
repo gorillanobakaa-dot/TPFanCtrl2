@@ -23,14 +23,14 @@ $startedService = $false
 "tick,address,requested,observed,sim_cpu_c" | Set-Content "$runtime/register-writes.csv" -Encoding ascii
 Get-FileHash $app,$Simulator | Format-List | Out-File "$out/hashes.txt"
 
-function Scenario([int]$Cpu, [int]$Stall=0, [int]$RejectFixed=0, [int]$RejectBios=0, [int]$OtherSensor=0, [int]$Busy=0) {
+function Scenario([int]$Cpu, [int]$Stall=0, [int]$RejectFixed=0, [int]$RejectBios=0, [int]$OtherSensor=0, [int]$Busy=0, [int]$Hang=0, [int]$RejectSecond=0) {
     $path = Join-Path $runtime 'scenario.txt'
-    [IO.File]::WriteAllText("$path.next","$Cpu $Stall $RejectFixed $RejectBios $OtherSensor $Busy")
+    [IO.File]::WriteAllText("$path.next","$Cpu $Stall $RejectFixed $RejectBios $OtherSensor $Busy $Hang $RejectSecond")
     [IO.File]::Move("$path.next",$path,$true)
 }
-function Start-Mode([int]$Mode, [int]$Cpu, [int]$RequirePackage=0, [string]$ManFanSpeed='3', [switch]$NoStart) {
+function Start-Mode([int]$Mode, [int]$Cpu, [int]$RequirePackage=0, [string]$ManFanSpeed='3', [switch]$NoStart, [int]$SingleFan=1) {
     Scenario $Cpu
-    @("RequireIntelPackage=$RequirePackage","PortBackend=tvicport","SingleFan=1","Active=$Mode","Cycle=1","Log2File=1","Log2csv=1",
+    @("RequireIntelPackage=$RequirePackage","PortBackend=tvicport","SingleFan=$SingleFan","Active=$Mode","Cycle=1","Log2File=1","Log2csv=1",
       "StartMinimized=1","NoWaitMessage=1","ManFanSpeed=$ManFanSpeed","ManModeExit=78","GorillaTarget=50",
       "GorillaFloor=2","CompileTarget=70","Level=0 4 0 0","Level=70 7 0 0",
       "FanLevelRpm=0 1765 2183 2588 2788 2986 3182 3488 4518") |
@@ -99,6 +99,36 @@ public static class PowerPost {
     }
 }
 '@
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class ModePost {
+    delegate bool EnumProc(IntPtr window, IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc proc, IntPtr data);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+    [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr window, int id);
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
+    // Mode radios are 8300 (BIOS) to 8304 (Compile): check one, then notify the dialog.
+    public static bool Select(uint target, int mode) {
+        bool sent = false;
+        EnumWindows((window, data) => {
+            uint pid; GetWindowThreadProcessId(window, out pid);
+            if (pid != target || GetDlgItem(window, 8300) == IntPtr.Zero) return true;
+            for (int id = 8300; id <= 8304; id++)
+                SendMessage(GetDlgItem(window, id), 0xF1, (IntPtr)(id == 8299 + mode ? 1 : 0), IntPtr.Zero);
+            sent = PostMessage(window, 0x111, (IntPtr)(8299 + mode), GetDlgItem(window, 8299 + mode));
+            return false;
+        }, IntPtr.Zero);
+        return sent;
+    }
+}
+'@
+function Set-Mode([int]$Mode, [string]$Label) {
+    if (-not [ModePost]::Select($solo.Id, $Mode)) { throw "$Label no mode dialog" }
+    $fans = @{1=@('0x80'); 2=@('0x04'); 3=@('0x03'); 4=@('0x02'); 5=@('0x04','0x05','0x07')}[$Mode]
+    Expect-Solo $Label {param($s) $s.mode -eq "$Mode" -and $s.fault -eq '0' -and $s.fan -in $fans}
+}
 function Send-Power([int]$Id,[int]$Power) {
     if ([PowerPost]::Send($Id,$Power) -eq 0) { throw "No window to receive power event $Power" }
 }
@@ -223,6 +253,20 @@ try {
     if (Test-Path $marker) { throw 'Marker present after verified handback' }
     Stop-Process -Id $solo.Id
     $solo.WaitForExit(20000) | Out-Null
+    # every ordered pair of the five modes
+    Start-Mode 2 40 -NoStart
+    $solo = Start-Process $app -ArgumentList '-d' -WorkingDirectory $runtime -PassThru
+    Expect-Solo 'solo engine for mode transitions' {param($s) $s.mode -eq '2' -and $s.fan -eq '0x04'}
+    foreach ($from in 1..5) {
+        foreach ($to in 1..5) {
+            if ($from -eq $to) { continue }
+            Set-Mode $from "enter mode $from"
+            Set-Mode $to "transition $from to $to"
+        }
+    }
+    Set-Mode 1 'transitions end in firmware control'
+    Stop-Process -Id $solo.Id
+    $solo.WaitForExit(20000) | Out-Null
     Set-Service TPFanControl -StartupType Manual
 
     Start-Mode 4 40 1
@@ -234,6 +278,35 @@ try {
     Stop-Engine
     if (Select-String -LiteralPath "$runtime/register-writes.csv" -SimpleMatch -Pattern ',0x31,' -Quiet) {throw 'Unexpected single-fan bank write'}
     'OK no single-fan bank writes' | Tee-Object -FilePath "$out/checks.txt" -Append
+
+    Start-Mode 2 60 -SingleFan 0
+    Expect 'dual fan Smart startup' {param($s) $s.mode -eq '2' -and $s.fault -eq '0' -and $s.fan -eq '0x04'}
+    if (-not (Select-String -LiteralPath "$runtime/register-writes.csv" -SimpleMatch -Pattern ',0x31,' -Quiet)) {
+        throw 'Second fan bank never selected'
+    }
+    Scenario 72 -RejectSecond 1
+    Expect 'second fan failure hands both back' {param($s) $s.fault -eq '1' -and
+        $s.bios_verified -eq '1' -and $s.mode -eq '1' -and $s.fan -eq '0x80'} 60
+    Stop-Engine
+
+    # worker failure: the port read never returns, the engine's own watchdog ends the process
+    Start-Mode 4 40
+    Expect 'engine owns manual level before worker hang' {param($s) $s.fan -eq '0x02' -and (Test-Path $marker)}
+    $ownPid = (Get-CimInstance Win32_Service -Filter "Name='TPFanControl'").ProcessId
+    Scenario 40 -Hang 1
+    Start-Sleep -Seconds 5
+    Scenario 40
+    $until = [datetime]::UtcNow.AddSeconds(150)
+    do {
+        Start-Sleep -Milliseconds 500
+        $again = Get-CimInstance Win32_Service -Filter "Name='TPFanControl'"
+    } while (($again.State -ne 'Running' -or $again.ProcessId -eq $ownPid) -and [datetime]::UtcNow -lt $until)
+    if ($again.State -ne 'Running' -or $again.ProcessId -eq $ownPid) { throw 'Hung engine was not replaced' }
+    if (-not (Select-String -LiteralPath "$data/watchdog.log" -SimpleMatch -Pattern 'engine hung' -Quiet)) {
+        throw 'No watchdog record of the hang'
+    }
+    Expect 'restart after worker hang' {param($s) $s.fault -eq '1' -and $s.bios_verified -eq '1' -and $s.mode -eq '1'}
+    Stop-Engine
 } finally {
     if ($tray -and !$tray.HasExited) { Stop-Process -Id $tray.Id -ErrorAction SilentlyContinue }
     if ($solo -and !$solo.HasExited) { Stop-Process -Id $solo.Id -ErrorAction SilentlyContinue }
