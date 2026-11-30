@@ -171,4 +171,27 @@ int main() {
         assert(!EcStallFailSafe(write, 129999, since));
         assert(EcStallFailSafe(write, 130000, since));
     }
+
+    // Gorilla, target 50: 44 floor, 45 level 7, 50 full, and the way back down.
+    assert(GorillaFanLevel(44, 50, 2, 2, false, false) == 2);
+    assert(GorillaFanLevel(45, 50, 2, 2, false, false) == 7);
+    assert(GorillaFanLevel(50, 50, 2, 7, false, false) == 64);
+    assert(GorillaFanLevel(49, 50, 2, 64, false, false) == 64);
+    assert(GorillaFanLevel(48, 50, 2, 64, false, false) == 7);
+    assert(GorillaFanLevel(44, 50, 2, 7, false, false) == 7);
+    assert(GorillaFanLevel(43, 50, 2, 7, false, false) == 2);
+
+    // Unconfirmed handback: bounded pace, never abandoned.
+    {
+        unsigned tries = 0, early = 0;
+        unsigned long long last = 0;
+        for (unsigned long long now = 1000; now <= 601000; now += 5000)
+            if (HandbackDue(tries, last, now)) {
+                ++tries; last = now;
+                if (now <= 31000) ++early;
+            }
+        assert(early == 6);
+        assert(tries == 15); // 6 fast, then one a minute for the rest of ten minutes
+        assert(!HandbackDue(6, 1000, 60999) && HandbackDue(6, 1000, 61000));
+    }
 }
