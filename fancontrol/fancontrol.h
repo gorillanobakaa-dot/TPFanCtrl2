@@ -27,8 +27,8 @@
 #include "TaskbarTextIcon.h"
 
 // the Gorilla build is in the title, so the owner can see which build runs (gorilla.4, 2026-10-13)
-constexpr const char* FANCONTROLVERSIONS = "2.5.1-gorilla.5 Single Fan";
-constexpr const char* FANCONTROLVERSIOND = "2.5.1-gorilla.5 Dual Fan";
+constexpr const char* FANCONTROLVERSIONS = "2.5.1-gorilla.6 Single Fan";
+constexpr const char* FANCONTROLVERSIOND = "2.5.1-gorilla.6 Dual Fan";
 
 //Pipe name format - \\.\pipe\pipename
 #define g_szPipeName "\\\\.\\Pipe\\TPFanControl01"  //Name given to the pipe
