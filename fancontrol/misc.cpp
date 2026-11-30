@@ -1093,6 +1093,7 @@ FANCONTROL::PersistUserMode(int mode, const char* levelText)
 {
 	// never write Active=0 (read-only). 5 = Compile: it was refused here, so a Compile choice was never kept
 	if (mode < 1 || mode > 5) return;
+	OwnerMode = mode;
 	if (coolingFault && mode != 1) return;
 	int level = (mode == 3) ? LevelFromCombo(8310) : -1;
 	if (mode == 3 && (level < 0 || level > 255)) return;   // unparsable level: keep the file as is

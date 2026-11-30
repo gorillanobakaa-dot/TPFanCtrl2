@@ -384,6 +384,7 @@ void FANCONTROL::SetupTaskbarAndTimers() {
 
 	// read current fan control status and set mode buttons accordingly
 	this->CurrentMode = this->ActiveMode;
+	this->OwnerMode = this->ActiveMode;
 	this->ModeToDialog(this->CurrentMode);
 	this->PreviousMode = 1;
 
@@ -1823,7 +1824,9 @@ ULONG FANCONTROL::OnNewData(WPARAM mp1) {
 		stallWriteFailingSince = 0;
 		bool applied = HandleData();
 		if (!g_clientMode && ActiveMode && !applied)
-			RecoverCooling("Invalid cooling sample or fan command failed");
+			 FailToMax("Invalid cooling sample or fan command failed");
+			else
+			 maxWriteFailingSince = 0;
 	} else if (!g_clientMode && ActiveMode) {
 		++ReadErrorCount;
 		HandleStalledSample();
