@@ -428,8 +428,12 @@ void FANCONTROL::SetupTaskbarAndTimers() {
 
 // Milliseconds awake: time spent asleep does not count towards a hang.
 static LONG64 AwakeMs() {
+	// Looked up at run time: the project's header target does not declare it.
+	typedef BOOL(WINAPI* UnbiasedTime)(PULONGLONG);
+	static const UnbiasedTime query = reinterpret_cast<UnbiasedTime>(
+		::GetProcAddress(::GetModuleHandleA("kernel32.dll"), "QueryUnbiasedInterruptTime"));
 	ULONGLONG t = 0;
-	::QueryUnbiasedInterruptTime(&t);
+	if (!query || !query(&t)) return 0; // no clock: the watchdog never fires
 	return static_cast<LONG64>(t / 10000);
 }
 
