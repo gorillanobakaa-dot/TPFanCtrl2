@@ -191,10 +191,14 @@ try {
     Expect 'Gorilla holds full' {param($s) $s.cpu -eq '49' -and $s.fan -eq '0x40'}
     Scenario 42
     Expect 'Gorilla steps down' {param($s) $s.fan -eq '0x02' -and $s.rpm -eq '2183'}
+    Scenario 0
+    Expect 'bad sample runs full speed without a latch' {param($s) $s.mode -eq '4' -and $s.fault -eq '0' -and $s.fan -eq '0x40'}
+    Scenario 42
+    Expect 'Gorilla resumes after a bad sample' {param($s) $s.fault -eq '0' -and $s.sample_ok -eq '1' -and $s.fan -eq '0x02'} 150
     Scenario 51 0 1 1
     Expect 'readback mismatch and refused BIOS' {param($s) $s.fault -eq '1' -and $s.bios_verified -eq '0' -and $s.owner -eq 'unknown'}
     Scenario 40
-    Expect 'BIOS retry succeeds' {param($s) $s.fault -eq '1' -and $s.bios_verified -eq '1' -and $s.fan -eq '0x80' -and $s.owner -eq 'firmware'} 90
+    Expect 'writes work again and Gorilla resumes' {param($s) $s.fault -eq '0' -and $s.mode -eq '4' -and $s.fan -ne '0x80'} 90
     Stop-Engine
 
     [IO.File]::WriteAllText($guard,'CI simulated workload')
@@ -221,7 +225,7 @@ try {
     Expect 'Compile guard full' {param($s) $s.fan -eq '0x40' -and $s.rpm -eq '4518' -and $s.why -eq 'guard'}
     Remove-Item -LiteralPath $guard
     Scenario 48 1
-    Expect 'stalled motor hands back' {param($s) $s.fault -eq '1' -and $s.bios_verified -eq '1'} 45
+    Expect 'stalled motor is driven at full speed' {param($s) $s.fault -eq '0' -and $s.fan -eq '0x40'} 45
     Stop-Engine
 
     Start-Mode 4 40
@@ -319,11 +323,11 @@ public static class Freeze {
     Set-Service TPFanControl -StartupType Manual
 
     Start-Mode 4 40 1
-    Expect 'missing package hands back to firmware' {param($s) $s.package_c -eq '-1' -and
-        $s.sample_ok -eq '0' -and $s.fault -eq '1' -and $s.bios_verified -eq '1' -and $s.fan -eq '0x80'}
+    Expect 'missing package runs full speed' {param($s) $s.package_c -eq '-1' -and
+        $s.sample_ok -eq '0' -and $s.fault -eq '0' -and $s.mode -eq '4' -and $s.fan -eq '0x40'}
     Stop-Engine
     Start-Mode 4 0
-    Expect 'invalid CPU startup' {param($s) $s.cpu -eq '-1' -and $s.fault -eq '1' -and $s.fan -eq '0x80'}
+    Expect 'invalid CPU startup runs full speed' {param($s) $s.cpu -eq '-1' -and $s.fault -eq '0' -and $s.fan -eq '0x40'}
     Stop-Engine
     if (Select-String -LiteralPath "$runtime/register-writes.csv" -SimpleMatch -Pattern ',0x31,' -Quiet) {throw 'Unexpected single-fan bank write'}
     'OK no single-fan bank writes' | Tee-Object -FilePath "$out/checks.txt" -Append

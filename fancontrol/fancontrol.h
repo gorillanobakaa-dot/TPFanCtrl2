@@ -303,6 +303,8 @@ protected:
   void TakeCooling(int mode);
   bool HotFullSpeed();
 	unsigned long long stallWriteFailingSince = 0;
+	unsigned long long maxWriteFailingSince = 0;
+	void FailToMax(const char* reason);
 	bool discardWorkerSample = false;
 	// Hang watchdog. A mitigation only: it needs this process to be schedulable
 	// and killable, so it is not a firmware or driver timeout.

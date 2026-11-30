@@ -386,7 +386,7 @@ bool FANCONTROL::HandleData(void) {
 	this->CurrentModeFromDialog();
  // A session that ended without a handback: once firmware control is verified
  // and the readings are good, the owner's mode comes back.
- if (coolingFault && restorePending && biosConfirmed && static_cast<unsigned char>(State.FanCtrl) == 0x80 && OwnerMode >= 2 &&
+ if (coolingFault && restorePending && !isPowerSuspendState && EcTransportAllowedHere() && biosConfirmed && static_cast<unsigned char>(State.FanCtrl) == 0x80 && OwnerMode >= 2 &&
      (packageRequired ? CoolingTemperature(State.Sensors[0], packageC, State.ecAt, packageAt, GetTickCount64())
                       : static_cast<unsigned char>(State.Sensors[0])) > 0) {
   restorePending = false;
@@ -975,6 +975,20 @@ bool FANCONTROL::HotFullSpeed() {
  return true;
 }
 
+// A bad sample or a refused fan command never latches into BIOS: full speed,
+// mode kept, so the next good cycle resumes. Firmware gets the fan only after
+// full-speed writes have failed for kEcWriteGiveUpMs.
+void FANCONTROL::FailToMax(const char* reason) {
+ if (!coolingFault && !restorePending && CurrentMode >= 2 && EcTransportAllowedHere()) {
+  if (!EcStallFailSafe([this, reason](int level) { return !!SetFan(reason, level); },
+      GetTickCount64(), maxWriteFailingSince))
+   return;
+ } else if (HotFullSpeed()) {
+  return;
+ }
+ RecoverCooling(reason);
+}
+
 void FANCONTROL::HandleStalledSample() {
 	// A latched fault, or a machine where fixed levels are refused, keeps the
 	// firmware handback.
@@ -995,6 +1009,7 @@ void FANCONTROL::RecoverCooling(const char* reason, bool urgent) {
 	if (!coolingFault) {
 		if (strcmp(faultReason, "none") == 0) faultReason = reason;
 		Trace(faultReason);
+		if (!urgent) restorePending = true;
 	}
 	coolingFault = true;
 	ModeToDialog(1);
@@ -1018,7 +1033,7 @@ void FANCONTROL::RecoverCooling(const char* reason, bool urgent) {
 		::InterlockedIncrement(&shared->stateSeq);
 	}
 	if (attempt)
-		Trace(biosConfirmed ? "Safety fault: BIOS handback verified; restart required"
+		Trace(biosConfirmed ? "Safety fault: BIOS handback verified; resumes on good samples"
 			: handbackTries < kHandbackFastTries ? "Safety fault: BIOS handback unconfirmed; retry on next sample"
 			: "Safety fault: BIOS handback unconfirmed; retry once a minute");
 }

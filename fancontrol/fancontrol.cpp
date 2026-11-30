@@ -1824,8 +1824,9 @@ ULONG FANCONTROL::OnNewData(WPARAM mp1) {
 		stallWriteFailingSince = 0;
 		bool applied = HandleData();
 		if (!g_clientMode && ActiveMode && !applied)
-			if (!HotFullSpeed())
-			 RecoverCooling("Invalid cooling sample or fan command failed");
+			 FailToMax("Invalid cooling sample or fan command failed");
+			else
+			 maxWriteFailingSince = 0;
 	} else if (!g_clientMode && ActiveMode) {
 		++ReadErrorCount;
 		HandleStalledSample();
