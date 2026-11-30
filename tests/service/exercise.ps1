@@ -152,9 +152,9 @@ try {
     Scenario 42
     Expect 'Gorilla steps down' {param($s) $s.fan -eq '0x02' -and $s.rpm -eq '2183'}
     Scenario 51 0 1 1
-    Expect 'readback mismatch and refused BIOS' {param($s) $s.fault -eq '1' -and $s.bios_verified -eq '0'}
+    Expect 'readback mismatch and refused BIOS' {param($s) $s.fault -eq '1' -and $s.bios_verified -eq '0' -and $s.owner -eq 'unknown'}
     Scenario 40
-    Expect 'BIOS retry succeeds' {param($s) $s.fault -eq '1' -and $s.bios_verified -eq '1' -and $s.fan -eq '0x80'}
+    Expect 'BIOS retry succeeds' {param($s) $s.fault -eq '1' -and $s.bios_verified -eq '1' -and $s.fan -eq '0x80' -and $s.owner -eq 'firmware'}
     Stop-Engine
 
     [IO.File]::WriteAllText($guard,'CI simulated workload')

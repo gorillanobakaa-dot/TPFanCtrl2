@@ -22,3 +22,25 @@ bool TransferEcByte(Bus& bus, uint16_t ctrl, uint16_t data, uint8_t address,
 	if (write) return bus.write(data, value) && wait(inputFull, 0);
 	return wait(outputFull, outputFull) && bus.read(data, value);
 }
+
+// One cooling sample, retried while the EC is briefly stalled (L15: "EC sample
+// failed" at idle and under load, next cycle fine). Two attempts are always made.
+// More follow, four at most, only while one can still finish inside the 5 s a
+// sample stays valid. A persistent failure still returns false.
+const unsigned long long kEcSampleWindowMs = 5000;
+const unsigned long long kEcAttemptCostMs = 1200; // one timed-out transfer
+const unsigned long long kEcRetryPauseMs = 200;
+
+template <class Attempt, class Now, class Pause, class Abort>
+bool RetryEcSample(Attempt attempt, Now now, Pause pause, Abort abort) {
+	const unsigned long long started = now();
+	for (int tries = 1; tries <= 4 && !abort(); ++tries) {
+		const bool ok = attempt();
+		if (now() - started > kEcSampleWindowMs) return false;
+		if (ok) return true;
+		if (tries >= 2 && now() - started + kEcRetryPauseMs + kEcAttemptCostMs > kEcSampleWindowMs)
+			return false;
+		if (tries < 4) pause(kEcRetryPauseMs);
+	}
+	return false;
+}

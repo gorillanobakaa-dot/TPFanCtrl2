@@ -16,6 +16,7 @@
 // --------------------------------------------------------------
 
 #include "_prec.h"
+#include "ectransaction.h"
 #include "fancontrol.h"
 #include "fanpolicy.h"
 #include "tools.h"
@@ -621,7 +622,7 @@ bool FANCONTROL::GorillaControl(void) {
 		want = 7;                                       // spin up regulated first (as Smart)
 
 	LastWant = want;
-	return want == cur || this->SetFan("Gorilla", want);
+	return (lastApply = ActuateFan(want, cur, [this](int v) { return this->SetFan("Gorilla", v); })) != FanApply::Failed;
 }
 
 //-------------------------------------------------------------------------
@@ -710,7 +711,7 @@ bool FANCONTROL::CompileControl(void) {
 	this->LastWant = want;
 	strcpy_s(this->LastWhy, sizeof(this->LastWhy), why);
 
-	return want == cur || this->SetFan("Compile", want);
+	return (lastApply = ActuateFan(want, cur, [this](int v) { return this->SetFan("Compile", v); })) != FanApply::Failed;
 }
 
 //-------------------------------------------------------------------------
@@ -814,10 +815,11 @@ void FANCONTROL::WriteStatusFile(void) {
 	sprintf_s(fin, sizeof(fin), "%s\\status.txt", dir);
 	int cpu = this->State.Sensors[0];
 	// Keep the original fields for harnesses and include both measured inputs.
-	sprintf_s(line, sizeof(line), "ts=%lu;mode=%d;cpu=%d;max=%d;load=%d;fan=0x%02x;rpm=%d;want=0x%02x;why=%s;t=%d;prev=%d;n=%u;fault=%d;bios_verified=%d;sample_ok=%d;ec_c=%d;ec_ms=%llu;package_c=%d;package_ms=%llu;steer_c=%d;target_c=%d;fault_reason=%s\r\n",
+	sprintf_s(line, sizeof(line), "ts=%lu;mode=%d;cpu=%d;max=%d;load=%d;fan=0x%02x;rpm=%d;want=0x%02x;why=%s;t=%d;prev=%d;n=%u;fault=%d;bios_verified=%d;sample_ok=%d;ec_c=%d;ec_ms=%llu;package_c=%d;package_ms=%llu;steer_c=%d;target_c=%d;owner=%s;apply=%s;fault_reason=%s\r\n",
 		(unsigned long)::GetTickCount64(), this->CurrentMode, (cpu > 0 && cpu < 128) ? cpu : -1, this->MaxTemp,
 		this->LoadPct, this->State.FanCtrl, this->fan1speed, this->LastWant & 0xff, this->CtlCalls ? this->LastWhy : "none",
-		this->LastT, this->LastPrev, this->CtlCalls, coolingFault, biosConfirmed, ReadErrorCount == 0 && (!packageRequired || steeringC > 0), cpu, State.ecAt, packageC, packageAt, steeringC, CurrentMode == 4 || CurrentMode == 5 ? liveTarget(CurrentMode == 4 ? GorillaTarget : CompileTarget) : -1, faultReason);
+		this->LastT, this->LastPrev, this->CtlCalls, coolingFault, biosConfirmed, ReadErrorCount == 0 && (!packageRequired || steeringC > 0), cpu, State.ecAt, packageC, packageAt, steeringC, CurrentMode == 4 || CurrentMode == 5 ? liveTarget(CurrentMode == 4 ? GorillaTarget : CompileTarget) : -1,
+		FanOwner(coolingFault, biosConfirmed), FanApplyName(lastApply), faultReason);
 	HANDLE h = ::CreateFileA(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
 	if (h == INVALID_HANDLE_VALUE) return;
 	DWORD w = 0;
@@ -864,13 +866,13 @@ void FANCONTROL::WriteStatusFile(void) {
 	sprintf_s(fin, "%s\\cooling-%04u-%02u-%02u.jsonl", dir, utc.wYear, utc.wMonth, utc.wDay);
 	sprintf_s(line, "{\"utc\":\"%04u-%02u-%02uT%02u:%02u:%02u.%03uZ\",\"uptime_ms\":%llu,"
 	    "\"mode\":\"%s\",\"fan_register\":%d,\"requested_level\":%d,\"target_c\":%d,\"package_c\":%s,\"ec_c\":%s,\"rpm\":%s,\"package_w\":%s,"
-	    "\"max_observed_full_rpm\":%s,\"manufacturer_max_rpm\":null,\"full_command\":64,\"fixed_levels\":[0,1,2,3,4,5,6,7],\"board_channels\":%s,\"windows_limit_flags\":%d,\"windows_limit_pct\":%d,\"reported_mhz\":%d,\"core_limit_bits\":%d,\"thermal_history\":%d,\"thermal_active\":%s,\"power_limit_active\":%s,\"fault\":%s,\"fault_reason\":\"%s\","
+	    "\"max_observed_full_rpm\":%s,\"manufacturer_max_rpm\":null,\"full_command\":64,\"fixed_levels\":[0,1,2,3,4,5,6,7],\"board_channels\":%s,\"windows_limit_flags\":%d,\"windows_limit_pct\":%d,\"reported_mhz\":%d,\"core_limit_bits\":%d,\"thermal_history\":%d,\"thermal_active\":%s,\"power_limit_active\":%s,\"fault\":%s,\"fault_reason\":\"%s\",\"ownership\":\"%s\","
 	    "\"bios_verified\":%s,\"sample_ok\":%s}\r\n", utc.wYear, utc.wMonth, utc.wDay,
 	    utc.wHour, utc.wMinute, utc.wSecond, utc.wMilliseconds, GetTickCount64(), owner, static_cast<unsigned char>(State.FanCtrl),
 	    CurrentMode == 4 || CurrentMode == 5 ? LastWant : -1, target, pkg, ec, rpm, watts, peakText, channels, power.windowsLimitFlags, power.windowsLimitPercent,
 	    power.reportedMHz, power.coreLimitBits, power.thermalHistory, power.thermal < 0 ? "null" : power.thermal ? "true" : "false",
 	    power.powerLimit < 0 ? "null" : power.powerLimit ? "true" : "false",
-	    coolingFault ? "true" : "false", faultReason, biosConfirmed ? "true" : "false", fresh ? "true" : "false");
+	    coolingFault ? "true" : "false", faultReason, FanOwner(coolingFault, biosConfirmed), biosConfirmed ? "true" : "false", fresh ? "true" : "false");
 	h = CreateFileA(fin, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
 	    NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
 	if (h != INVALID_HANDLE_VALUE) {
@@ -952,7 +954,8 @@ bool FANCONTROL::SmartControl(void) {
 	if (newfanctrl == 64 && !FanReadyForFull(State.FanCtrl, fan1speed, FanLevelRpm[7]))
 		newfanctrl = 7;
 
-	return newfanctrl == -1 || newfanctrl == this->State.FanCtrl || this->SetFan("Smart", newfanctrl);
+	return (lastApply = ActuateFan(newfanctrl, this->State.FanCtrl,
+		[this](int v) { return this->SetFan("Smart", v); })) != FanApply::Failed;
 }
 
 //-------------------------------------------------------------------------
@@ -1204,38 +1207,29 @@ void FANCONTROL::FreeECAccess() {
 //  read fan and temperatures from embedded controller
 //-------------------------------------------------------------------------
 bool FANCONTROL::ReadEcStatus(FCSTATE* pfcstate) {
-	const ULONGLONG started = GetTickCount64();
 	FCSTATE sample1{}, sample2{};
-	const int numTries = 2;
-	const int sleepTicks = 200;
-
 	if (pfcstate == NULL) {
 		this->Trace("ReadEcStatus: pfcstate is null");
 		return false;
 	}
 
-	if (!this->LockECAccess()) return false;
-
-	// reading from the EC seems to yield erratic results at times (probably
-	// due to collision with other drivers reading from the port).  So try
-	// up to ten times to read two samples which look ok and have matching
-	// values, using the above match function
-
-	for (int i = 0; i < numTries; i++) {
-		const bool okSample1 = this->ReadEcRaw(&sample1);
-		const bool okSample2 = okSample1 && this->ReadEcRaw(&sample2);
-
-		if (okSample1 && okSample2 && GetTickCount64() - started <= 5000 && this->SampleMatch(&sample1, &sample2)) {
-			memcpy(pfcstate, &sample2, sizeof(*pfcstate));
+	// Reading the EC can be erratic, so two raw samples must agree. The mutex is
+	// released between attempts so a suspend or close handback can take it.
+	const bool ok = RetryEcSample(
+		[&] {
+			if (!this->LockECAccess()) return false;
+			const bool good = this->ReadEcRaw(&sample1) && this->ReadEcRaw(&sample2) &&
+				this->SampleMatch(&sample1, &sample2);
 			this->FreeECAccess();
-			return TRUE;
-		}
-
-		if (i + 1 < numTries) ::Sleep(sleepTicks);
+			return good;
+		},
+		[] { return GetTickCount64(); },
+		[](unsigned long long ms) { ::Sleep(static_cast<DWORD>(ms)); },
+		[this] { return this->isPowerSuspendState || this->m_needClose; });
+	if (ok) {
+		memcpy(pfcstate, &sample2, sizeof(*pfcstate));
+		return TRUE;
 	}
-
-	this->FreeECAccess();
-
 	this->Trace("failed to read reliable status values from EC");
 
 	return false;
