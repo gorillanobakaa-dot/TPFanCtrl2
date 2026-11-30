@@ -36,6 +36,20 @@ inline const char* FanApplyName(FanApply a) {
 	return a == FanApply::Applied ? "applied" : a == FanApply::Failed ? "failed" : "unchanged";
 }
 
+// EC reads failing: command full speed every cycle and keep the mode; the next
+// good read resumes normal regulation. True (hand back to firmware) only once
+// the full-speed writes have also failed for 30 s without one landing.
+const unsigned long long kEcWriteGiveUpMs = 30000;
+template <class Write>
+bool EcStallFailSafe(Write write, unsigned long long now, unsigned long long& failingSince) {
+	if (write(64)) {
+		failingSince = 0;
+		return false;
+	}
+	if (!failingSince) failingSince = now;
+	return now - failingSince >= kEcWriteGiveUpMs;
+}
+
 // Who drives the fan. "unknown": a safety handback the EC never confirmed.
 inline const char* FanOwner(bool fault, bool biosConfirmed) {
 	return biosConfirmed ? "firmware" : fault ? "unknown" : "engine";

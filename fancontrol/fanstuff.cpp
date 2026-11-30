@@ -961,6 +961,22 @@ bool FANCONTROL::SmartControl(void) {
 //-------------------------------------------------------------------------
 //  set fan state via EC
 //-------------------------------------------------------------------------
+void FANCONTROL::HandleStalledSample() {
+	// A latched fault, or a machine where fixed levels are refused, keeps the
+	// firmware handback.
+	if (coolingFault || !EcTransportAllowedHere()) {
+		RecoverCooling("EC sample failed");
+		return;
+	}
+	if (CurrentMode < 2) return; // BIOS mode: firmware already has the fan
+	if (EcStallFailSafe([this](int level) {
+		    const bool landed = SetFan("EC stall", level);
+		    if (landed) startupChecked = true; // this engine now owns the level
+		    return landed;
+	    }, GetTickCount64(), stallWriteFailingSince))
+		RecoverCooling("EC reads and writes failing");
+}
+
 void FANCONTROL::RecoverCooling(const char* reason) {
 	if (!coolingFault) {
 		if (strcmp(faultReason, "none") == 0) faultReason = reason;

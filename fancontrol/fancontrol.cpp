@@ -1717,12 +1717,13 @@ ULONG FANCONTROL::OnNewData(WPARAM mp1) {
 	if (isPowerSuspendState) return 0;
 	if (mp1) {
 		ReadErrorCount = 0;
+		stallWriteFailingSince = 0;
 		bool applied = HandleData();
 		if (!g_clientMode && ActiveMode && !applied)
 			RecoverCooling("Invalid cooling sample or fan command failed");
 	} else if (!g_clientMode && ActiveMode) {
 		++ReadErrorCount;
-		RecoverCooling("EC sample failed");
+		HandleStalledSample();
 	}
 	if (!g_clientMode) WriteStatusFile();
 
