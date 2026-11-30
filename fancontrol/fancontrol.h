@@ -19,6 +19,7 @@
 #define FANCONTROL_H
 
 #include "_prec.h"
+#include "fanpolicy.h"
 
 #pragma once
 
@@ -27,8 +28,8 @@
 #include "TaskbarTextIcon.h"
 
 // the Gorilla build is in the title, so the owner can see which build runs (gorilla.4, 2026-10-13)
-constexpr const char* FANCONTROLVERSIONS = "2.5.1-gorilla.5 Single Fan";
-constexpr const char* FANCONTROLVERSIOND = "2.5.1-gorilla.5 Dual Fan";
+constexpr const char* FANCONTROLVERSIONS = "2.5.1-gorilla.6 Single Fan";
+constexpr const char* FANCONTROLVERSIOND = "2.5.1-gorilla.6 Dual Fan";
 
 //Pipe name format - \\.\pipe\pipename
 #define g_szPipeName "\\\\.\\Pipe\\TPFanControl01"  //Name given to the pipe
@@ -44,6 +45,9 @@ constexpr const char* FANCONTROLVERSIOND = "2.5.1-gorilla.5 Dual Fan";
 
 constexpr auto BUFFER_SIZE = 1024; // 1k
 constexpr auto ACK_MESG_RECV = "Message received successfully";
+
+// %ProgramData%/TPFanControl/watchdog.log, shared with the guardian.
+void AppendWatchdogLog(const char* what);
 
 class FANCONTROL {
 protected:
@@ -290,14 +294,37 @@ protected:
 	int liveTarget(int configured) const;
 	const char* faultReason = "none";
 	bool biosConfirmed = false;
+	unsigned handbackTries = 0;
+	ULONGLONG handbackAt = 0;
+	FanApply lastApply = FanApply::Unchanged;
 	bool startupChecked = false;
+  int OwnerMode = 0;           // the mode the owner last chose
+  bool hotTakeover = false;    // the engine took the fan from BIOS because the CPU was hot
+  bool restorePending = false; // an interrupted session: restore OwnerMode once BIOS is verified
+  void TakeCooling(int mode);
+  bool HotFullSpeed();
+	unsigned long long stallWriteFailingSince = 0;
+	unsigned long long maxWriteFailingSince = 0;
+	void FailToMax(const char* reason);
 	bool discardWorkerSample = false;
+	// Hang watchdog. A mitigation only: it needs this process to be schedulable
+	// and killable, so it is not a firmware or driver timeout.
+	HANDLE hWatchdog = NULL;
+	HANDLE hWatchdogStop = NULL;
+	volatile LONG64 heartbeatMs = 0;
+	static DWORD WINAPI WatchdogThread(LPVOID self);
+	void StartWatchdog();
+	void StopWatchdog();
+	HANDLE hBeat = NULL; // signalled with every heartbeat, for the guardian
+	void Beat();
+	void StartGuardian();
 	int rawSafetyTemp = 0;
 	ULONGLONG noRotationSince = 0;
 	ULONGLONG lastCompileSample = 0;
 	RiseTracker riseTracker;
 	ULONGLONG lastLoadSample = 0;
-	void RecoverCooling(const char* reason);
+	void RecoverCooling(const char* reason, bool urgent = false);
+	void HandleStalledSample();
 	static int ParseManualLevel(const char* text);
 
 	bool SmartControl();

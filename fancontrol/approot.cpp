@@ -94,9 +94,52 @@ bool RunSelfElevated(const char* args, bool wait) {
     return true;
 }
 
+// Child of the engine (FANCONTROL::StartGuardian). No heartbeat within the limit
+// ends the engine; after any engine death with the active-control marker still
+// there, the fan goes back to firmware. The marker is kept, so a restarted
+// engine still starts in its fault state.
+static int RunGuardian(const char* args) {
+    unsigned long long engineValue = 0, beatValue = 0;
+    unsigned long limit = 0;
+    int singleFan = 1;
+    if (sscanf_s(args, "%llu %llu %lu %d", &engineValue, &beatValue, &limit, &singleFan) != 4 || !limit)
+        return 2;
+    HANDLE waits[2] = { (HANDLE)(ULONG_PTR)engineValue, (HANDLE)(ULONG_PTR)beatValue };
+    for (;;) {
+        const DWORD got = ::WaitForMultipleObjects(2, waits, FALSE, limit);
+        if (got == WAIT_OBJECT_0) break;
+        if (got == WAIT_OBJECT_0 + 1) continue;
+        if (got != WAIT_TIMEOUT) return 3;
+        AppendWatchdogLog("guardian: no heartbeat, ending the engine");
+        ::TerminateProcess(waits[0], 71);
+        if (::WaitForSingleObject(waits[0], 30000) != WAIT_OBJECT_0)
+            AppendWatchdogLog("guardian: the engine did not end");
+        break;
+    }
+    char marker[MAX_PATH] = "";
+    if (!::ExpandEnvironmentStringsA("%ProgramData%\\TPFanControl\\active-control.lock", marker, MAX_PATH))
+        return 4;
+    for (int i = 0; i < 30; i++) {
+        if (::GetFileAttributesA(marker) == INVALID_FILE_ATTRIBUTES) return 0; // handed back
+        if (PortAccess_Open()) {
+            const bool done = EcFirmwareHandback(singleFan != 0);
+            PortAccess_Close();
+            if (done) {
+                AppendWatchdogLog("guardian: fan handed back to firmware");
+                return 0;
+            }
+        }
+        ::Sleep(1000);
+    }
+    AppendWatchdogLog("guardian: firmware handback FAILED");
+    return 5;
+}
+
 int APIENTRY WinMain(HINSTANCE instance, HINSTANCE, LPSTR aArgs, int) {
     hInstRes = instance;
     hInstApp = instance;
+
+    if (aArgs && strncmp(aArgs, "--guard ", 8) == 0) return RunGuardian(aArgs + 8);
 
     if (aArgs && strncmp(aArgs, "--target ", 9) == 0) {
         char profile[12] = {}, extra = 0;

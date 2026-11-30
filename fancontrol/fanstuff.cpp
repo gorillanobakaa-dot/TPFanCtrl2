@@ -16,6 +16,7 @@
 // --------------------------------------------------------------
 
 #include "_prec.h"
+#include "ectransaction.h"
 #include "fancontrol.h"
 #include "fanpolicy.h"
 #include "tools.h"
@@ -377,11 +378,34 @@ bool FANCONTROL::HandleData(void) {
 				this->GorillaFloor = shared->cmdGorillaFloor;
 			this->GorillaToDialog();
 			this->ModeToDialog(shared->cmdMode);
+    this->OwnerMode = shared->cmdMode;
 			requestedMode = shared->cmdMode;
 		}
 	}
 
 	this->CurrentModeFromDialog();
+ // A session that ended without a handback: once firmware control is verified
+ // and the readings are good, the owner's mode comes back.
+ if (coolingFault && restorePending && !isPowerSuspendState && EcTransportAllowedHere() && biosConfirmed && static_cast<unsigned char>(State.FanCtrl) == 0x80 && OwnerMode >= 2 &&
+     (packageRequired ? CoolingTemperature(State.Sensors[0], packageC, State.ecAt, packageAt, GetTickCount64())
+                      : static_cast<unsigned char>(State.Sensors[0])) > 0) {
+  restorePending = false;
+  TakeCooling(OwnerMode);
+ }
+ if (ActiveMode && EcTransportAllowedHere()) {
+  const HotAction hot = HotBios(coolingFault || CurrentMode == 1, OwnerMode,
+      HottestCpu(static_cast<unsigned char>(State.Sensors[0]), packageC, packageAt, GetTickCount64()), hotTakeover);
+  if (hot == HotAction::TakeOver) {
+   Trace("CPU hot with the fan under BIOS control: taking over in Gorilla mode");
+   TakeCooling(4);
+   hotTakeover = true;
+  } else if (hot == HotAction::ReturnBios) {
+   Trace("CPU cool again: returning to the BIOS mode the owner chose");
+   hotTakeover = false;
+   ModeToDialog(1);
+   CurrentMode = 1;
+  }
+ }
 	if (coolingFault) {
 		this->ModeToDialog(1);
 		this->CurrentMode = 1;
@@ -394,8 +418,11 @@ bool FANCONTROL::HandleData(void) {
 	}
 	if (!coolingFault && !startupChecked && ActiveMode) {
 		startupChecked = true;
-		if (State.FanCtrl != 0x80)
-			return false; // unknown previous owner: latch the fault and verify BIOS
+		if (State.FanCtrl != 0x80) {
+		 restorePending = true;
+		 return false; // unknown previous owner: latch the fault and verify BIOS
+		}
+		ChangeControlMarker(false); // firmware has the fan: a leftover marker is stale
 	}
 	if (CurrentMode >= 2 && CurrentMode <= 5) {
 		int cpu = static_cast<unsigned char>(State.Sensors[0]);
@@ -621,7 +648,7 @@ bool FANCONTROL::GorillaControl(void) {
 		want = 7;                                       // spin up regulated first (as Smart)
 
 	LastWant = want;
-	return want == cur || this->SetFan("Gorilla", want);
+	return (lastApply = ActuateFan(want, cur, [this](int v) { return this->SetFan("Gorilla", v); })) != FanApply::Failed;
 }
 
 //-------------------------------------------------------------------------
@@ -670,48 +697,14 @@ bool FANCONTROL::CompileControl(void) {
 	int want = __max(floorBoost, demand.level);
 	const char* why = demand.reason;
 
-	// Full speed, once engaged, is held for at least 30 s unless the CPU is far below the target. Without it a
-	// spiky load hunted: +5 C -> full, 62 C -> level 7, +8 C -> full ... every 5 s (owner's log, 2026-10-13 01:50).
-	unsigned long long now = ::GetTickCount64();
-	if (want == 64)
-		this->FullHoldUntil = now + 30000;
-	else if (now < this->FullHoldUntil && t > target - 20) {
-		want = 64; why = "hold30"; }
-
-	if (!hot && !rising && !guard) {
-		if (want != 64 && cur == 64 && t > target - 3) {
-			want = 64; why = "hold64"; }                // hold full speed until 3 C below target
-		if (want != 64 && want < 7 && (cur == 7 || cur == 64) && (t > target - 12 || busy)) {
-			want = 7; why = "hold7"; }                  // hold level 7 while hot-ish or still loaded
-	}
-	if (want != 64 && want < 4)
-		want = 4;
-
-	if (want == 64 && !FanReadyForFull(cur, fan1speed, FanLevelRpm[7])) {
-		want = 7; why = "stair"; }                      // spin up regulated first (as Smart)
-
-	// Up at once, down only 30 s after the last raise. A build's load comes in pulses (one job ends, the next
-	// starts); stepping down at once made the fan follow every pulse: 4, 5, 7, 4 ... 11 changes in a minute in the
-	// bursty test (2026-10-13). Rank: levels 0-7, full speed (64) above them.
-	// No exception for a cool CPU: with one (t < target - 30) a bursty load at 36-38 C went 4, 7, 4 every pulse,
-	// 9 changes in a minute (2026-10-23). Holding a faster level 30 s more costs noise, never heat.
-	auto rank = [](int v) { return v == 64 ? 8 : (v & 0x80 ? -1 : v); };
-	if (rank(want) > rank(cur))
-		this->LastRaiseTick = now;
-	else if (rank(want) < rank(cur) && now - this->LastRaiseTick < 30000) {
-		want = cur; why = "holddn"; }
-	else if (rank(want) < rank(cur) && rank(cur) >= 0) {
-		// gorilla.5: down ONE step at a time, 30 s apart: full -> 7 -> 5 -> 4. Straight from full speed to level 4
-		// meant the next pulse of a build started from 2,775 rpm (owner's log, 2026-10-27 17:20: 0x40 -> 0x04)
-		int step = cur == 64 ? 7 : (cur >= 6 ? 5 : 4);
-		if (rank(step) > rank(want)) {
-			want = step; why = "stepdn"; }
-		this->LastRaiseTick = now;                      // the next step down waits another 30 s
-	}
+	const auto held = CompileFanHold({want, why}, cur, t, target, hot, rising, guard, busy,
+		FanReadyForFull(cur, fan1speed, FanLevelRpm[7]), ::GetTickCount64(), this->FullHoldUntil, this->LastRaiseTick);
+	want = held.level;
+	why = held.reason;
 	this->LastWant = want;
 	strcpy_s(this->LastWhy, sizeof(this->LastWhy), why);
 
-	return want == cur || this->SetFan("Compile", want);
+	return (lastApply = ActuateFan(want, cur, [this](int v) { return this->SetFan("Compile", v); })) != FanApply::Failed;
 }
 
 //-------------------------------------------------------------------------
@@ -815,10 +808,11 @@ void FANCONTROL::WriteStatusFile(void) {
 	sprintf_s(fin, sizeof(fin), "%s\\status.txt", dir);
 	int cpu = this->State.Sensors[0];
 	// Keep the original fields for harnesses and include both measured inputs.
-	sprintf_s(line, sizeof(line), "ts=%lu;mode=%d;cpu=%d;max=%d;load=%d;fan=0x%02x;rpm=%d;want=0x%02x;why=%s;t=%d;prev=%d;n=%u;fault=%d;bios_verified=%d;sample_ok=%d;ec_c=%d;ec_ms=%llu;package_c=%d;package_ms=%llu;steer_c=%d;target_c=%d;fault_reason=%s\r\n",
+	sprintf_s(line, sizeof(line), "ts=%lu;mode=%d;cpu=%d;max=%d;load=%d;fan=0x%02x;rpm=%d;want=0x%02x;why=%s;t=%d;prev=%d;n=%u;fault=%d;bios_verified=%d;sample_ok=%d;ec_c=%d;ec_ms=%llu;package_c=%d;package_ms=%llu;steer_c=%d;target_c=%d;owner=%s;apply=%s;fault_reason=%s\r\n",
 		(unsigned long)::GetTickCount64(), this->CurrentMode, (cpu > 0 && cpu < 128) ? cpu : -1, this->MaxTemp,
 		this->LoadPct, this->State.FanCtrl, this->fan1speed, this->LastWant & 0xff, this->CtlCalls ? this->LastWhy : "none",
-		this->LastT, this->LastPrev, this->CtlCalls, coolingFault, biosConfirmed, ReadErrorCount == 0 && (!packageRequired || steeringC > 0), cpu, State.ecAt, packageC, packageAt, steeringC, CurrentMode == 4 || CurrentMode == 5 ? liveTarget(CurrentMode == 4 ? GorillaTarget : CompileTarget) : -1, faultReason);
+		this->LastT, this->LastPrev, this->CtlCalls, coolingFault, biosConfirmed, ReadErrorCount == 0 && (!packageRequired || steeringC > 0), cpu, State.ecAt, packageC, packageAt, steeringC, CurrentMode == 4 || CurrentMode == 5 ? liveTarget(CurrentMode == 4 ? GorillaTarget : CompileTarget) : -1,
+		FanOwner(coolingFault, biosConfirmed), FanApplyName(lastApply), faultReason);
 	HANDLE h = ::CreateFileA(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
 	if (h == INVALID_HANDLE_VALUE) return;
 	DWORD w = 0;
@@ -865,13 +859,13 @@ void FANCONTROL::WriteStatusFile(void) {
 	sprintf_s(fin, "%s\\cooling-%04u-%02u-%02u.jsonl", dir, utc.wYear, utc.wMonth, utc.wDay);
 	sprintf_s(line, "{\"utc\":\"%04u-%02u-%02uT%02u:%02u:%02u.%03uZ\",\"uptime_ms\":%llu,"
 	    "\"mode\":\"%s\",\"fan_register\":%d,\"requested_level\":%d,\"target_c\":%d,\"package_c\":%s,\"ec_c\":%s,\"rpm\":%s,\"package_w\":%s,"
-	    "\"max_observed_full_rpm\":%s,\"manufacturer_max_rpm\":null,\"full_command\":64,\"fixed_levels\":[0,1,2,3,4,5,6,7],\"board_channels\":%s,\"windows_limit_flags\":%d,\"windows_limit_pct\":%d,\"reported_mhz\":%d,\"core_limit_bits\":%d,\"thermal_history\":%d,\"thermal_active\":%s,\"power_limit_active\":%s,\"fault\":%s,\"fault_reason\":\"%s\","
+	    "\"max_observed_full_rpm\":%s,\"manufacturer_max_rpm\":null,\"full_command\":64,\"fixed_levels\":[0,1,2,3,4,5,6,7],\"board_channels\":%s,\"windows_limit_flags\":%d,\"windows_limit_pct\":%d,\"reported_mhz\":%d,\"core_limit_bits\":%d,\"thermal_history\":%d,\"thermal_active\":%s,\"power_limit_active\":%s,\"fault\":%s,\"fault_reason\":\"%s\",\"ownership\":\"%s\","
 	    "\"bios_verified\":%s,\"sample_ok\":%s}\r\n", utc.wYear, utc.wMonth, utc.wDay,
 	    utc.wHour, utc.wMinute, utc.wSecond, utc.wMilliseconds, GetTickCount64(), owner, static_cast<unsigned char>(State.FanCtrl),
 	    CurrentMode == 4 || CurrentMode == 5 ? LastWant : -1, target, pkg, ec, rpm, watts, peakText, channels, power.windowsLimitFlags, power.windowsLimitPercent,
 	    power.reportedMHz, power.coreLimitBits, power.thermalHistory, power.thermal < 0 ? "null" : power.thermal ? "true" : "false",
 	    power.powerLimit < 0 ? "null" : power.powerLimit ? "true" : "false",
-	    coolingFault ? "true" : "false", faultReason, biosConfirmed ? "true" : "false", fresh ? "true" : "false");
+	    coolingFault ? "true" : "false", faultReason, FanOwner(coolingFault, biosConfirmed), biosConfirmed ? "true" : "false", fresh ? "true" : "false");
 	h = CreateFileA(fin, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
 	    NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
 	if (h != INVALID_HANDLE_VALUE) {
@@ -953,21 +947,82 @@ bool FANCONTROL::SmartControl(void) {
 	if (newfanctrl == 64 && !FanReadyForFull(State.FanCtrl, fan1speed, FanLevelRpm[7]))
 		newfanctrl = 7;
 
-	return newfanctrl == -1 || newfanctrl == this->State.FanCtrl || this->SetFan("Smart", newfanctrl);
+	return (lastApply = ActuateFan(newfanctrl, this->State.FanCtrl,
+		[this](int v) { return this->SetFan("Smart", v); })) != FanApply::Failed;
 }
 
 //-------------------------------------------------------------------------
 //  set fan state via EC
 //-------------------------------------------------------------------------
-void FANCONTROL::RecoverCooling(const char* reason) {
+void FANCONTROL::TakeCooling(int mode) {
+ coolingFault = false;
+ faultReason = "none";
+ noRotationSince = 0;
+ monitoredLevel = -1;
+ startupChecked = true;
+ ModeToDialog(mode);
+ CurrentMode = mode;
+}
+
+// A failed cycle must not leave a hot CPU on the firmware curve: full speed in
+// Gorilla mode. False when the CPU is not hot or the write does not land.
+bool FANCONTROL::HotFullSpeed() {
+ if (!ActiveMode || !EcTransportAllowedHere() ||
+     HottestCpu(static_cast<unsigned char>(State.Sensors[0]), packageC, packageAt, GetTickCount64()) < kHotTakeoverC ||
+     !SetFan("CPU hot after a failed cycle", 64))
+  return false;
+ TakeCooling(4);
+ hotTakeover = true;
+ return true;
+}
+
+// A bad sample or a refused fan command never latches into BIOS: full speed,
+// mode kept, so the next good cycle resumes. Firmware gets the fan only after
+// full-speed writes have failed for kEcWriteGiveUpMs.
+void FANCONTROL::FailToMax(const char* reason) {
+ if (!coolingFault && !restorePending && CurrentMode >= 2 && EcTransportAllowedHere()) {
+  if (!EcStallFailSafe([this, reason](int level) { return !!SetFan(reason, level); },
+      GetTickCount64(), maxWriteFailingSince))
+   return;
+ } else if (HotFullSpeed()) {
+  return;
+ }
+ RecoverCooling(reason);
+}
+
+void FANCONTROL::HandleStalledSample() {
+	// A latched fault, or a machine where fixed levels are refused, keeps the
+	// firmware handback.
+	if (coolingFault || !EcTransportAllowedHere()) {
+  if (!HotFullSpeed()) RecoverCooling("EC sample failed");
+		return;
+	}
+	if (CurrentMode < 2) return; // BIOS mode: firmware already has the fan
+	if (EcStallFailSafe([this](int level) {
+		    const bool landed = SetFan("EC stall", level);
+		    if (landed) startupChecked = true; // this engine now owns the level
+		    return landed;
+	    }, GetTickCount64(), stallWriteFailingSince))
+		RecoverCooling("EC reads and writes failing");
+}
+
+void FANCONTROL::RecoverCooling(const char* reason, bool urgent) {
 	if (!coolingFault) {
 		if (strcmp(faultReason, "none") == 0) faultReason = reason;
 		Trace(faultReason);
+		if (!urgent) restorePending = true;
 	}
 	coolingFault = true;
 	ModeToDialog(1);
 	CurrentMode = 1;
-	biosConfirmed = SetFan("Safety handback", 0x80);
+	// Suspend and lid handbacks are urgent: they always write.
+	const ULONGLONG now = GetTickCount64();
+	const bool attempt = urgent || biosConfirmed || HandbackDue(handbackTries, handbackAt, now);
+	if (attempt) {
+		biosConfirmed = SetFan("Safety handback", 0x80);
+		handbackTries = biosConfirmed ? 0 : handbackTries + 1;
+		handbackAt = now;
+	}
 	FCSHARED* shared = SharedState();
 	if (shared) {
 		shared->mode = 1;
@@ -978,8 +1033,10 @@ void FANCONTROL::RecoverCooling(const char* reason) {
 		shared->ackSeq = shared->cmdSeq;
 		::InterlockedIncrement(&shared->stateSeq);
 	}
-	Trace(biosConfirmed ? "Safety fault: BIOS handback verified; restart required"
-		: "Safety fault: BIOS handback unconfirmed; retry on next sample");
+	if (attempt)
+		Trace(biosConfirmed ? "Safety fault: BIOS handback verified; resumes on good samples"
+			: handbackTries < kHandbackFastTries ? "Safety fault: BIOS handback unconfirmed; retry on next sample"
+			: "Safety fault: BIOS handback unconfirmed; retry once a minute");
 }
 
 // Record active control before a fixed-level write. CREATE_NEW distinguishes a
@@ -1067,6 +1124,7 @@ bool FANCONTROL::SetFan(const char* source, int fanctrl, bool final) {
 		if (ok)
 			this->State.FanCtrl = static_cast<char>(fanctrl);
 		biosConfirmed = ok && fanctrl == 0x80;
+		if (ok) handbackTries = 0;
 
 		this->FreeECAccess();
 		if (biosConfirmed && !ChangeControlMarker(false)) {
@@ -1205,38 +1263,29 @@ void FANCONTROL::FreeECAccess() {
 //  read fan and temperatures from embedded controller
 //-------------------------------------------------------------------------
 bool FANCONTROL::ReadEcStatus(FCSTATE* pfcstate) {
-	const ULONGLONG started = GetTickCount64();
 	FCSTATE sample1{}, sample2{};
-	const int numTries = 2;
-	const int sleepTicks = 200;
-
 	if (pfcstate == NULL) {
 		this->Trace("ReadEcStatus: pfcstate is null");
 		return false;
 	}
 
-	if (!this->LockECAccess()) return false;
-
-	// reading from the EC seems to yield erratic results at times (probably
-	// due to collision with other drivers reading from the port).  So try
-	// up to ten times to read two samples which look ok and have matching
-	// values, using the above match function
-
-	for (int i = 0; i < numTries; i++) {
-		const bool okSample1 = this->ReadEcRaw(&sample1);
-		const bool okSample2 = okSample1 && this->ReadEcRaw(&sample2);
-
-		if (okSample1 && okSample2 && GetTickCount64() - started <= 5000 && this->SampleMatch(&sample1, &sample2)) {
-			memcpy(pfcstate, &sample2, sizeof(*pfcstate));
+	// Reading the EC can be erratic, so two raw samples must agree. The mutex is
+	// released between attempts so a suspend or close handback can take it.
+	const bool ok = RetryEcSample(
+		[&] {
+			if (!this->LockECAccess()) return false;
+			const bool good = this->ReadEcRaw(&sample1) && this->ReadEcRaw(&sample2) &&
+				this->SampleMatch(&sample1, &sample2);
 			this->FreeECAccess();
-			return TRUE;
-		}
-
-		if (i + 1 < numTries) ::Sleep(sleepTicks);
+			return good;
+		},
+		[] { return GetTickCount64(); },
+		[](unsigned long long ms) { ::Sleep(static_cast<DWORD>(ms)); },
+		[this] { return this->isPowerSuspendState || this->m_needClose; });
+	if (ok) {
+		memcpy(pfcstate, &sample2, sizeof(*pfcstate));
+		return TRUE;
 	}
-
-	this->FreeECAccess();
-
 	this->Trace("failed to read reliable status values from EC");
 
 	return false;

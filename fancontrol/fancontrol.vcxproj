@@ -92,6 +92,8 @@
       <OutputFile>.\Release/TPFanControl.exe</OutputFile>
       <SuppressStartupBanner>true</SuppressStartupBanner>
       <ProgramDatabaseFile>.\Release/fancontrol.pdb</ProgramDatabaseFile>
+      <!-- the exe records only the PDB file name, never the build folder -->
+      <AdditionalOptions>/PDBALTPATH:%_PDB% %(AdditionalOptions)</AdditionalOptions>
       <SubSystem>Windows</SubSystem>
       <HeapReserveSize>16384</HeapReserveSize>
       <HeapCommitSize>16384</HeapCommitSize>

@@ -23,14 +23,14 @@ $startedService = $false
 "tick,address,requested,observed,sim_cpu_c" | Set-Content "$runtime/register-writes.csv" -Encoding ascii
 Get-FileHash $app,$Simulator | Format-List | Out-File "$out/hashes.txt"
 
-function Scenario([int]$Cpu, [int]$Stall=0, [int]$RejectFixed=0, [int]$RejectBios=0, [int]$OtherSensor=0, [int]$Busy=0) {
+function Scenario([int]$Cpu, [int]$Stall=0, [int]$RejectFixed=0, [int]$RejectBios=0, [int]$OtherSensor=0, [int]$Busy=0, [int]$Hang=0, [int]$RejectSecond=0) {
     $path = Join-Path $runtime 'scenario.txt'
-    [IO.File]::WriteAllText("$path.next","$Cpu $Stall $RejectFixed $RejectBios $OtherSensor $Busy")
+    [IO.File]::WriteAllText("$path.next","$Cpu $Stall $RejectFixed $RejectBios $OtherSensor $Busy $Hang $RejectSecond")
     [IO.File]::Move("$path.next",$path,$true)
 }
-function Start-Mode([int]$Mode, [int]$Cpu, [int]$RequirePackage=0, [string]$ManFanSpeed='3', [switch]$NoStart) {
+function Start-Mode([int]$Mode, [int]$Cpu, [int]$RequirePackage=0, [string]$ManFanSpeed='3', [switch]$NoStart, [int]$SingleFan=1) {
     Scenario $Cpu
-    @("RequireIntelPackage=$RequirePackage","PortBackend=tvicport","SingleFan=1","Active=$Mode","Cycle=1","Log2File=1","Log2csv=1",
+    @("RequireIntelPackage=$RequirePackage","PortBackend=tvicport","SingleFan=$SingleFan","Active=$Mode","Cycle=1","Log2File=1","Log2csv=1",
       "StartMinimized=1","NoWaitMessage=1","ManFanSpeed=$ManFanSpeed","ManModeExit=78","GorillaTarget=50",
       "GorillaFloor=2","CompileTarget=70","Level=0 4 0 0","Level=70 7 0 0",
       "FanLevelRpm=0 1765 2183 2588 2788 2986 3182 3488 4518") |
@@ -99,6 +99,36 @@ public static class PowerPost {
     }
 }
 '@
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class ModePost {
+    delegate bool EnumProc(IntPtr window, IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc proc, IntPtr data);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+    [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr window, int id);
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
+    // Mode radios are 8300 (BIOS) to 8304 (Compile): check one, then notify the dialog.
+    public static bool Select(uint target, int mode) {
+        bool sent = false;
+        EnumWindows((window, data) => {
+            uint pid; GetWindowThreadProcessId(window, out pid);
+            if (pid != target || GetDlgItem(window, 8300) == IntPtr.Zero) return true;
+            for (int id = 8300; id <= 8304; id++)
+                SendMessage(GetDlgItem(window, id), 0xF1, (IntPtr)(id == 8299 + mode ? 1 : 0), IntPtr.Zero);
+            sent = PostMessage(window, 0x111, (IntPtr)(8299 + mode), GetDlgItem(window, 8299 + mode));
+            return false;
+        }, IntPtr.Zero);
+        return sent;
+    }
+}
+'@
+function Set-Mode([int]$Mode, [string]$Label) {
+    if (-not [ModePost]::Select($solo.Id, $Mode)) { throw "$Label no mode dialog" }
+    $fans = @{1=@('0x80'); 2=@('0x04'); 3=@('0x03'); 4=@('0x02'); 5=@('0x04','0x05','0x07')}[$Mode]
+    Expect-Solo $Label {param($s) $s.mode -eq "$Mode" -and $s.fault -eq '0' -and $s.fan -in $fans}
+}
 function Send-Power([int]$Id,[int]$Power) {
     if ([PowerPost]::Send($Id,$Power) -eq 0) { throw "No window to receive power event $Power" }
 }
@@ -112,6 +142,16 @@ try {
     $startedService = $true
     Start-Mode 1 40
     Expect 'BIOS startup' {param($s) $s.mode -eq '1' -and $s.fan -eq '0x80'}
+    Scenario 85
+    Expect 'hot in BIOS goes to Gorilla' {param($s) $s.mode -eq '4' -and $s.fault -eq '0' -and $s.fan -eq '0x40'}
+    Scenario 75
+    Expect 'Gorilla kept until cool' {param($s) $s.cpu -eq '75' -and $s.mode -eq '4'}
+    Scenario 65
+    Expect 'cool again returns to the chosen BIOS' {param($s) $s.mode -eq '1' -and $s.fan -eq '0x80'}
+    if (-not (Select-String -LiteralPath "$runtime/TPFanControl.ini" -Pattern '^Active=1' -Quiet)) { throw 'Takeover overwrote the chosen mode' }
+    Scenario 79
+    Expect 'warm in BIOS stays in BIOS' {param($s) $s.cpu -eq '79' -and $s.mode -eq '1' -and $s.fan -eq '0x80'}
+    Scenario 40
     $tray = Start-Process -FilePath $app -WorkingDirectory $runtime -WindowStyle Hidden -PassThru
     Expect 'tray attached while service owns fan' {param($s) !$tray.HasExited -and
         (Select-String -LiteralPath "$runtime/TPFanControl.log" -SimpleMatch -Pattern 'running as a client' -Quiet)}
@@ -151,10 +191,14 @@ try {
     Expect 'Gorilla holds full' {param($s) $s.cpu -eq '49' -and $s.fan -eq '0x40'}
     Scenario 42
     Expect 'Gorilla steps down' {param($s) $s.fan -eq '0x02' -and $s.rpm -eq '2183'}
+    Scenario 0
+    Expect 'bad sample runs full speed without a latch' {param($s) $s.mode -eq '4' -and $s.fault -eq '0' -and $s.fan -eq '0x40'}
+    Scenario 42
+    Expect 'Gorilla resumes after a bad sample' {param($s) $s.fault -eq '0' -and $s.sample_ok -eq '1' -and $s.fan -eq '0x02'} 150
     Scenario 51 0 1 1
-    Expect 'readback mismatch and refused BIOS' {param($s) $s.fault -eq '1' -and $s.bios_verified -eq '0'}
+    Expect 'readback mismatch and refused BIOS' {param($s) $s.fault -eq '1' -and $s.bios_verified -eq '0' -and $s.owner -eq 'unknown'}
     Scenario 40
-    Expect 'BIOS retry succeeds' {param($s) $s.fault -eq '1' -and $s.bios_verified -eq '1' -and $s.fan -eq '0x80'}
+    Expect 'writes work again and Gorilla resumes' {param($s) $s.fault -eq '0' -and $s.mode -eq '4' -and $s.fan -ne '0x80'} 90
     Stop-Engine
 
     [IO.File]::WriteAllText($guard,'CI simulated workload')
@@ -181,7 +225,7 @@ try {
     Expect 'Compile guard full' {param($s) $s.fan -eq '0x40' -and $s.rpm -eq '4518' -and $s.why -eq 'guard'}
     Remove-Item -LiteralPath $guard
     Scenario 48 1
-    Expect 'stalled motor hands back' {param($s) $s.fault -eq '1' -and $s.bios_verified -eq '1'} 45
+    Expect 'stalled motor is driven at full speed' {param($s) $s.fault -eq '0' -and $s.fan -eq '0x40'} 45
     Stop-Engine
 
     Start-Mode 4 40
@@ -196,7 +240,7 @@ try {
         $again = Get-CimInstance Win32_Service -Filter "Name='TPFanControl'"
     } while (($again.State -ne 'Running' -or $again.ProcessId -eq $ownPid) -and [datetime]::UtcNow -lt $until)
     if ($again.State -ne 'Running' -or $again.ProcessId -eq $ownPid) { throw 'Windows did not restart the engine' }
-    Expect 'restart after process loss' {param($s) $s.fault -eq '1' -and $s.bios_verified -eq '1' -and $s.mode -eq '1'}
+    Expect 'restart after process loss restores Gorilla' {param($s) $s.fault -eq '0' -and $s.mode -eq '4' -and $s.fan -eq '0x02'}
     Stop-Engine
     # Suspend while the EC is busy. A test cannot raise a real power event, so
     # run the same engine without the service and post the window message.
@@ -223,17 +267,99 @@ try {
     if (Test-Path $marker) { throw 'Marker present after verified handback' }
     Stop-Process -Id $solo.Id
     $solo.WaitForExit(20000) | Out-Null
+    # the guardian: a second process hands the fan back when the engine cannot
+    function Wait-Guardian([string]$Label, [int]$Skip, [int]$Timeout) {
+        $until = [datetime]::UtcNow.AddSeconds($Timeout)
+        do {
+            Start-Sleep -Milliseconds 500
+            $log = @(Get-Content "$data/watchdog.log" -ErrorAction SilentlyContinue | Select-Object -Skip $Skip)
+        } while (-not ($log -match 'guardian: fan handed back') -and [datetime]::UtcNow -lt $until)
+        if (-not ($log -match 'guardian: fan handed back')) { throw "$Label no guardian handback: $log" }
+        if (-not (Test-Path $marker)) { throw "$Label marker removed" }
+        $last = @(Get-Content "$runtime/register-writes.csv") -match ',0x2f,' | Select-Object -Last 1
+        if ($last -notmatch ',0x2f,0x80,0x80,') { throw "$Label last fan write: $last" }
+        "OK $Label" | Tee-Object -FilePath "$out/checks.txt" -Append | Out-Null
+        $log
+    }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class Freeze {
+    [DllImport("ntdll.dll")] public static extern int NtSuspendProcess(IntPtr process);
+}
+'@
+    foreach ($case in 'killed', 'suspended') {
+        Start-Mode 4 40 -NoStart
+        Remove-Item $marker -ErrorAction SilentlyContinue
+        $skip = @(Get-Content "$data/watchdog.log" -ErrorAction SilentlyContinue).Count
+        $solo = Start-Process $app -ArgumentList '-d' -WorkingDirectory $runtime -PassThru
+        Expect-Solo "engine owns manual level before it is $case" {param($s) $s.fan -eq '0x02' -and (Test-Path $marker)}
+        if ($case -eq 'killed') {
+            Stop-Process -Id $solo.Id
+            Wait-Guardian 'guardian hands back after engine death' $skip 40 | Out-Null
+        } else {
+            [Freeze]::NtSuspendProcess($solo.Handle) | Out-Null
+            $log = Wait-Guardian 'guardian ends a suspended engine and hands back' $skip 180
+            if (-not ($log -match 'guardian: no heartbeat')) { throw 'Suspended engine: no heartbeat timeout recorded' }
+        }
+        if (-not $solo.WaitForExit(20000)) { throw "Engine still running: $case" }
+    }
+    Remove-Item $marker -ErrorAction SilentlyContinue
+
+    # every ordered pair of the five modes
+    Start-Mode 2 40 -NoStart
+    $solo = Start-Process $app -ArgumentList '-d' -WorkingDirectory $runtime -PassThru
+    Expect-Solo 'solo engine for mode transitions' {param($s) $s.mode -eq '2' -and $s.fan -eq '0x04'}
+    foreach ($from in 1..5) {
+        foreach ($to in 1..5) {
+            if ($from -eq $to) { continue }
+            Set-Mode $from "enter mode $from"
+            Set-Mode $to "transition $from to $to"
+        }
+    }
+    Set-Mode 1 'transitions end in firmware control'
+    Stop-Process -Id $solo.Id
+    $solo.WaitForExit(20000) | Out-Null
     Set-Service TPFanControl -StartupType Manual
 
     Start-Mode 4 40 1
-    Expect 'missing package hands back to firmware' {param($s) $s.package_c -eq '-1' -and
-        $s.sample_ok -eq '0' -and $s.fault -eq '1' -and $s.bios_verified -eq '1' -and $s.fan -eq '0x80'}
+    Expect 'missing package runs full speed' {param($s) $s.package_c -eq '-1' -and
+        $s.sample_ok -eq '0' -and $s.fault -eq '0' -and $s.mode -eq '4' -and $s.fan -eq '0x40'}
     Stop-Engine
     Start-Mode 4 0
-    Expect 'invalid CPU startup' {param($s) $s.cpu -eq '-1' -and $s.fault -eq '1' -and $s.fan -eq '0x80'}
+    Expect 'invalid CPU startup runs full speed' {param($s) $s.cpu -eq '-1' -and $s.fault -eq '0' -and $s.fan -eq '0x40'}
     Stop-Engine
     if (Select-String -LiteralPath "$runtime/register-writes.csv" -SimpleMatch -Pattern ',0x31,' -Quiet) {throw 'Unexpected single-fan bank write'}
     'OK no single-fan bank writes' | Tee-Object -FilePath "$out/checks.txt" -Append
+
+    Start-Mode 2 60 -SingleFan 0
+    Expect 'dual fan Smart startup' {param($s) $s.mode -eq '2' -and $s.fault -eq '0' -and $s.fan -eq '0x04'}
+    if (-not (Select-String -LiteralPath "$runtime/register-writes.csv" -SimpleMatch -Pattern ',0x31,' -Quiet)) {
+        throw 'Second fan bank never selected'
+    }
+    Scenario 72 -RejectSecond 1
+    Expect 'second fan failure hands both back' {param($s) $s.fault -eq '1' -and
+        $s.bios_verified -eq '1' -and $s.mode -eq '1' -and $s.fan -eq '0x80'} 60
+    Stop-Engine
+
+    # worker failure: the port read never returns, the engine's own watchdog ends the process
+    Start-Mode 4 40
+    Expect 'engine owns manual level before worker hang' {param($s) $s.fan -eq '0x02' -and (Test-Path $marker)}
+    $ownPid = (Get-CimInstance Win32_Service -Filter "Name='TPFanControl'").ProcessId
+    Scenario 40 -Hang 1
+    Start-Sleep -Seconds 5
+    Scenario 40
+    $until = [datetime]::UtcNow.AddSeconds(150)
+    do {
+        Start-Sleep -Milliseconds 500
+        $again = Get-CimInstance Win32_Service -Filter "Name='TPFanControl'"
+    } while (($again.State -ne 'Running' -or $again.ProcessId -eq $ownPid) -and [datetime]::UtcNow -lt $until)
+    if ($again.State -ne 'Running' -or $again.ProcessId -eq $ownPid) { throw 'Hung engine was not replaced' }
+    if (-not (Select-String -LiteralPath "$data/watchdog.log" -SimpleMatch -Pattern 'engine hung' -Quiet)) {
+        throw 'No watchdog record of the hang'
+    }
+    Expect 'restart after worker hang restores Gorilla' {param($s) $s.fault -eq '0' -and $s.mode -eq '4' -and $s.fan -eq '0x02'}
+    Stop-Engine
 } finally {
     if ($tray -and !$tray.HasExited) { Stop-Process -Id $tray.Id -ErrorAction SilentlyContinue }
     if ($solo -and !$solo.HasExited) { Stop-Process -Id $solo.Id -ErrorAction SilentlyContinue }

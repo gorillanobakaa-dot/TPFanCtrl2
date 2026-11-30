@@ -384,6 +384,7 @@ void FANCONTROL::SetupTaskbarAndTimers() {
 
 	// read current fan control status and set mode buttons accordingly
 	this->CurrentMode = this->ActiveMode;
+	this->OwnerMode = this->ActiveMode;
 	this->ModeToDialog(this->CurrentMode);
 	this->PreviousMode = 1;
 
@@ -422,12 +423,114 @@ void FANCONTROL::SetupTaskbarAndTimers() {
 		::ShowWindow(this->hwndDialog, this->MinimizeToSysTray ? SW_HIDE : SW_MINIMIZE);
 	else
 		::ShowWindow(this->hwndDialog, TRUE);
+
+	if (!g_clientMode) this->StartWatchdog();
+}
+
+// Milliseconds awake: time spent asleep does not count towards a hang.
+static LONG64 AwakeMs() {
+	// Looked up at run time: the project's header target does not declare it.
+	typedef BOOL(WINAPI* UnbiasedTime)(PULONGLONG);
+	static const UnbiasedTime query = reinterpret_cast<UnbiasedTime>(
+		::GetProcAddress(::GetModuleHandleA("kernel32.dll"), "QueryUnbiasedInterruptTime"));
+	ULONGLONG t = 0;
+	if (!query || !query(&t)) return 0; // no clock: the watchdog never fires
+	return static_cast<LONG64>(t / 10000);
+}
+
+void AppendWatchdogLog(const char* what) {
+	char path[MAX_PATH] = "";
+	if (!::ExpandEnvironmentStringsA("%ProgramData%\\TPFanControl\\watchdog.log", path, MAX_PATH)) return;
+	HANDLE file = ::CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+		OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (file == INVALID_HANDLE_VALUE) return;
+	SYSTEMTIME t;
+	::GetLocalTime(&t);
+	char line[200];
+	int n = sprintf_s(line, sizeof(line), "%04u-%02u-%02u %02u:%02u:%02u %s\r\n",
+		t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, what);
+	DWORD written = 0;
+	if (n > 0) ::WriteFile(file, line, n, &written, NULL);
+	::CloseHandle(file);
+}
+
+void FANCONTROL::Beat() {
+	::InterlockedExchange64(&heartbeatMs, AwakeMs());
+	if (hBeat) ::SetEvent(hBeat);
+}
+
+// A second process, so a suspended or wedged engine cannot silence it. It holds
+// only a handle to this process and the heartbeat event.
+void FANCONTROL::StartGuardian() {
+	if (hBeat) return;
+	SECURITY_ATTRIBUTES inherit = { sizeof(inherit), NULL, TRUE };
+	hBeat = ::CreateEventA(&inherit, FALSE, FALSE, NULL);
+	HANDLE self = NULL;
+	char exe[MAX_PATH] = "", command[MAX_PATH + 96] = "";
+	bool ok = hBeat && ::GetModuleFileNameA(NULL, exe, MAX_PATH)
+		&& ::DuplicateHandle(::GetCurrentProcess(), ::GetCurrentProcess(), ::GetCurrentProcess(),
+			&self, SYNCHRONIZE | PROCESS_TERMINATE, TRUE, 0);
+	if (ok) {
+		sprintf_s(command, sizeof(command), "\"%s\" --guard %llu %llu %lu %d", exe,
+			(unsigned long long)(ULONG_PTR)self, (unsigned long long)(ULONG_PTR)hBeat,
+			GuardianLimitMs(this->Cycle), this->SingleFan ? 1 : 0);
+		STARTUPINFOA startup = { sizeof(startup) };
+		PROCESS_INFORMATION child = {};
+		ok = ::CreateProcessA(exe, command, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL,
+			&startup, &child) != FALSE;
+		if (ok) {
+			::CloseHandle(child.hThread);
+			::CloseHandle(child.hProcess);
+		}
+	}
+	if (self) ::CloseHandle(self);
+	if (!ok) AppendWatchdogLog("guardian not started");
+}
+
+void FANCONTROL::StartWatchdog() {
+	this->StartGuardian();
+	::InterlockedExchange64(&heartbeatMs, AwakeMs());
+	hWatchdogStop = ::CreateEvent(NULL, TRUE, FALSE, NULL);
+	if (hWatchdogStop) hWatchdog = ::CreateThread(NULL, 0, WatchdogThread, this, 0, NULL);
+}
+
+void FANCONTROL::StopWatchdog() {
+	if (hWatchdog) {
+		::SetEvent(hWatchdogStop);
+		::WaitForSingleObject(hWatchdog, INFINITE);
+		::CloseHandle(hWatchdog);
+		hWatchdog = NULL;
+	}
+	if (hWatchdogStop) {
+		::CloseHandle(hWatchdogStop);
+		hWatchdogStop = NULL;
+	}
+}
+
+// Ends a hung engine so the service restarts it; the control marker stays, so
+// the next start hands the fan back to BIOS. Never touches the EC or the UI:
+// either may be what is stuck.
+DWORD WINAPI FANCONTROL::WatchdogThread(LPVOID self) {
+	FANCONTROL* engine = static_cast<FANCONTROL*>(self);
+	while (::WaitForSingleObject(engine->hWatchdogStop, 1000) == WAIT_TIMEOUT) {
+		if (!engine->ActiveMode || engine->isPowerSuspendState || engine->FinalSeen || engine->m_needClose) {
+			engine->Beat();
+			continue;
+		}
+		const LONG64 beat = ::InterlockedCompareExchange64(&engine->heartbeatMs, 0, 0);
+		if (!EngineHung(beat, AwakeMs(), engine->Cycle)) continue;
+		AppendWatchdogLog("engine hung: process ended");
+		::TerminateProcess(::GetCurrentProcess(), 70);
+	}
+	return 0;
 }
 
 //-------------------------------------------------------------------------
 //  destructor
 //-------------------------------------------------------------------------
 FANCONTROL::~FANCONTROL() {
+	this->StopWatchdog();
+
 	if (this->hThread) {
 		::WaitForSingleObject(this->hThread, 2000);
 		this->hThread = NULL;
@@ -1607,7 +1710,7 @@ ULONG FANCONTROL::OnPowerBroadcast(WPARAM mp1, LPARAM mp2) {
 		savedMode = CurrentModeFromDialog();
 		ModeToDialog(1);
 		if (!g_clientMode && ActiveMode && !SetFan("Suspend firmware handback", 0x80))
-			RecoverCooling("Suspend handback failed");
+			RecoverCooling("Suspend handback failed", true);
 	}
 	else if (mp1 == PBT_APMRESUMEAUTOMATIC) {
 		if (!isPowerSuspendState) return TRUE;
@@ -1634,7 +1737,7 @@ ULONG FANCONTROL::OnPowerBroadcast(WPARAM mp1, LPARAM mp2) {
 				if (this->PowerSuspendMode == 1) {
 					this->ModeToDialog(1);
 					if (!g_clientMode && ActiveMode && !SetFan("Closed lid firmware handback", 0x80))
-						RecoverCooling("Closed lid handback failed");
+						RecoverCooling("Closed lid handback failed", true);
 				}
 				else if (this->PowerSuspendMode == 2 || this->PowerSuspendMode >= 5) {
 					this->Trace("Continuing current mode");
@@ -1650,7 +1753,7 @@ ULONG FANCONTROL::OnPowerBroadcast(WPARAM mp1, LPARAM mp2) {
 				else if (this->PowerSuspendMode == 3) {
 					this->ModeToDialog(1);
 					if (!g_clientMode && ActiveMode && !SetFan("Closed lid firmware handback", 0x80))
-						RecoverCooling("Closed lid handback failed");
+						RecoverCooling("Closed lid handback failed", true);
 				}
 				else if (this->PowerSuspendMode == 4) {
 					// Defer to PBT_APMSUSPEND/PBT_APMRESUMEAUTOMATIC handling
@@ -1694,6 +1797,7 @@ ULONG FANCONTROL::OnEndSession() {
 //  WM__NEWDATA handler
 //-------------------------------------------------------------------------
 ULONG FANCONTROL::OnNewData(WPARAM mp1) {
+	this->Beat();
 	if (this->hThread) {
 		::WaitForSingleObject(this->hThread, INFINITE);
 		if (this->hThread)
@@ -1717,12 +1821,15 @@ ULONG FANCONTROL::OnNewData(WPARAM mp1) {
 	if (isPowerSuspendState) return 0;
 	if (mp1) {
 		ReadErrorCount = 0;
+		stallWriteFailingSince = 0;
 		bool applied = HandleData();
 		if (!g_clientMode && ActiveMode && !applied)
-			RecoverCooling("Invalid cooling sample or fan command failed");
+			 FailToMax("Invalid cooling sample or fan command failed");
+			else
+			 maxWriteFailingSince = 0;
 	} else if (!g_clientMode && ActiveMode) {
 		++ReadErrorCount;
-		RecoverCooling("EC sample failed");
+		HandleStalledSample();
 	}
 	if (!g_clientMode) WriteStatusFile();
 
